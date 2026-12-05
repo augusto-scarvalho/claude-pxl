@@ -6,7 +6,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { readMedia } from "./media.ts";
 import type { Project } from "../core/project.ts";
 import { Img } from "../core/image.ts";
-import { TRANSPARENT } from "../core/color.ts";
+import { TRANSPARENT, parseHex } from "../core/color.ts";
 import { PxError } from "../core/errors.ts";
 import { lab } from "../core/vision.ts";
 import { glyph, lineWidth } from "../core/font.ts";
@@ -29,6 +29,30 @@ export function frameTime(p: Project, name: string, n: number): number {
 // clear shows as a mid grey (OKLab L 0.64): a near-black line and a dark tyre read on it, and so does white
 const GAP = 2, GAP_C = 0x1b1b22ff, EMPTY = 0x8c8c96ff, LABEL = 0xd8d8e0ff;
 
+/** Parse a solid hex matte color for `--bg` (`#rgb`, `#rrggbb`, `#rrggbbaa`). */
+export function parseBgColor(s: string): number {
+  const c = parseHex(s.trim());
+  if (!c || (c & 255) === 0) throw new PxError(`--bg takes a solid hex color (e.g. --bg #363a44), got ${JSON.stringify(s)}`);
+  return c;
+}
+
+/** Composite an image over a solid opaque background color `bg`, keeping opaque pixels byte-identical. */
+export function matte(img: Img, bg: number): Img {
+  const out = img.copy();
+  for (let i = 0; i < out.data.length; i++) if (out.data[i] === TRANSPARENT) out.data[i] = bg;
+  return out;
+}
+
+/** Draw a single-line 3x5 bitmap label at (x, y) on `dst`. */
+function drawLabel(dst: Img, text: string, x0: number, y0: number, color = LABEL): void {
+  let x = x0;
+  for (const ch of text) {
+    const g = glyph(ch);
+    for (let j = 0; j < g.length; j++) for (let i = 0; i < g[j].length; i++) if (g[j][i] === "#") dst.set(x + i, y0 + j, color);
+    x += g[0].length + 1;
+  }
+}
+
 /**
  * Frames to a row: all of them when they fit the 1568 px a model is shown at 1x, else rows as even as
  * can be within it (a contact sheet of a big scene's key frames).
@@ -38,10 +62,10 @@ export function perRow(n: number, w: number): number {
   return n <= fit ? n : Math.ceil(n / Math.ceil(n / fit));
 }
 
-/** The frames side by side (gaps between), in rows when they are too wide for one, cropped to `at`; transparent shows as a flat gray. */
-export function shotRow(p: Project, name: string, frames: number[], at?: number[], ref = false, boxes?: Boxes, sockets?: Sockets): Img {
+/** The frames side by side (gaps between), in rows when they are too wide for one, cropped to `at`; transparent shows as `bg` (default flat gray). */
+export function shotRow(p: Project, name: string, frames: number[], at?: number[], ref = false, boxes?: Boxes, sockets?: Sockets, bg = EMPTY): Img {
   const imgs = frames.map((f) => shotFrame(p, name, f, ref, boxes, sockets)), cols = perRow(imgs.length, at?.[2] ?? imgs[0].w);
-  return stack(Array.from({ length: Math.ceil(imgs.length / cols) }, (_, r) => cellRow(imgs.slice(r * cols, (r + 1) * cols), [at])));
+  return stack(Array.from({ length: Math.ceil(imgs.length / cols) }, (_, r) => cellRow(imgs.slice(r * cols, (r + 1) * cols), [at], bg)));
 }
 
 /** Does shot draw this asset's frames past its loop (an anim of more than one frame that loops)? */
@@ -106,18 +130,43 @@ function socketed(img: Img, all: Record<string, [number, number]>, where: string
 
 /**
  * Labelled cells laid out side by side (`cols` to a row, wrapped into stacked rows), each with its
- * label drawn underneath and transparent pixels shown as flat mid grey.
+ * label drawn underneath and transparent pixels shown as `bg` (default flat mid grey).
+ * With `uniform = true`, every cell shares the widest/tallest image box (centered horizontally,
+ * bottom-aligned vertically) so animated grids of mixed-size moves stay cleanly aligned.
  */
-export function labelledCells(items: { img: Img; label: string }[], cols = 16): Img {
+export function labelledCells(items: { img: Img; label: string }[], cols = 16, bg = EMPTY, uniform = false): Img {
+  const uniW = uniform ? Math.max(...items.map((it) => Math.max(it.img.w, lineWidth(it.label)))) : 0;
+  const uniH = uniform ? Math.max(...items.map((it) => it.img.h)) : 0;
   const cells = items.map(({ img, label }) => {
-    const cell = new Img(Math.max(img.w, lineWidth(label)), img.h + 7).fill(GAP_C);
-    for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) cell.data[y * cell.w + x] = img.data[y * img.w + x] === TRANSPARENT ? EMPTY : img.data[y * img.w + x];
-    let x = 0;
-    for (const ch of label) { glyph(ch).forEach((r, j) => [...r].forEach((v, i) => v === "#" && cell.set(x + i, img.h + 2 + j, LABEL))); x += glyph(ch)[0].length + 1; }
+    const cw = uniform ? uniW : Math.max(img.w, lineWidth(label));
+    const ch = uniform ? uniH : img.h;
+    const cell = new Img(cw, ch + 7).fill(GAP_C);
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) cell.data[y * cw + x] = bg;
+    const ox = uniform ? Math.floor((cw - img.w) / 2) : 0;
+    const oy = uniform ? ch - img.h : 0;
+    for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) {
+      const c = img.data[y * img.w + x];
+      if (c !== TRANSPARENT) cell.data[(oy + y) * cw + ox + x] = c;
+    }
+    const lx = uniform ? Math.max(0, Math.floor((cw - lineWidth(label)) / 2)) : 0;
+    drawLabel(cell, label, lx, ch + 2, LABEL);
     return cell;
   });
   const step = Math.max(1, cols);
-  return stack(Array.from({ length: Math.ceil(cells.length / step) }, (_, r) => cellRow(cells.slice(r * step, (r + 1) * step), [undefined])));
+  return stack(Array.from({ length: Math.ceil(cells.length / step) }, (_, r) => cellRow(cells.slice(r * step, (r + 1) * step), [undefined], bg)));
+}
+
+/** Stack pre-rendered rows with a crisp left-aligned label gutter beside each row (e.g. `--frames all --labels`). */
+export function labelledRows(items: { img: Img; label: string }[]): Img {
+  const gutter = Math.max(8, ...items.map((it) => lineWidth(it.label))) + 6;
+  const rows = items.map(({ img, label }) => {
+    const h = Math.max(img.h, 9);
+    const row = new Img(gutter + img.w, h).fill(GAP_C);
+    drawLabel(row, label, 2, Math.floor((h - 5) / 2), LABEL);
+    row.blit(img, gutter, Math.floor((h - img.h) / 2));
+    return row;
+  });
+  return stack(rows);
 }
 
 /** Shared prefix up to the last "_" or "." across a set of names ("" when only one name or none shared). */
@@ -131,19 +180,19 @@ export function commonPrefix(names: string[]): string {
  * A group's or a glob's members side by side, frame f of each (its last when it has fewer), each
  * labelled under it with what its name adds to the others' (n, nne, ne, ...: a turn's headings).
  */
-export function membersRow(p: Project, names: string[], f: number, ref = false, boxes?: Boxes, sockets?: Sockets, cols = 16): Img {
+export function membersRow(p: Project, names: string[], f: number, ref = false, boxes?: Boxes, sockets?: Sockets, cols = 16, bg = EMPTY): Img {
   const pre = commonPrefix(names);
   return labelledCells(names.map((n) => ({
     img: shotFrame(p, n, Math.min(f, frameCount(p, n) - 1), ref, boxes, sockets),
     label: n.slice(pre.length) || n,
-  })), cols);
+  })), cols, bg);
 }
 
 /**
  * Each image cropped to each region (the whole image without one), side by side in that order, the
- * regions of one image together; a gap between, transparent as a flat gray.
+ * regions of one image together; a gap between, transparent as `bg` (default flat gray).
  */
-export function cellRow(imgs: Img[], regions: (number[] | undefined)[]): Img {
+export function cellRow(imgs: Img[], regions: (number[] | undefined)[], bg = EMPTY): Img {
   const cells = imgs.flatMap((im) => regions.map((r) => ({ im, r: r ?? [0, 0, im.w, im.h] })));
   const row = new Img(cells.reduce((s, c) => s + c.r[2], 0) + GAP * (cells.length - 1), Math.max(...cells.map((c) => c.r[3]))).fill(GAP_C);
   let at = 0;
@@ -151,7 +200,7 @@ export function cellRow(imgs: Img[], regions: (number[] | undefined)[]): Img {
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const sx = x0 + x, sy = y0 + y;
       const c = sx < im.w && sy < im.h && sx >= 0 && sy >= 0 ? im.data[sy * im.w + sx] : TRANSPARENT;
-      row.data[y * row.w + at + x] = c === TRANSPARENT ? EMPTY : c;
+      row.data[y * row.w + at + x] = c === TRANSPARENT ? bg : c;
     }
     at += w + GAP;
   }
@@ -266,7 +315,7 @@ export function findInDir(dir: string, name: string, preferGif = false): string 
 }
 
 /** Read a built strip/GIF from a folder into a shot row matching `frames` and optional crop `at`. */
-export function shotRowFromDir(dir: string, name: string, frames: number[], at?: number[]): Img {
+export function shotRowFromDir(dir: string, name: string, frames: number[], at?: number[], bg = EMPTY): Img {
   const p = findInDir(dir, name, frames.length > 1 || frames[0] > 0);
   const m = readMedia(p);
   let imgs = m.frames;
@@ -282,7 +331,7 @@ export function shotRowFromDir(dir: string, name: string, frames: number[], at?:
     }
   }
   const picked = frames.map((f) => imgs[Math.min(f, imgs.length - 1)]);
-  return cellRow(picked, [at]);
+  return cellRow(picked, [at], bg);
 }
 
 /** Read an animated clip (frames + ms) for `name` from a folder (for `pxl shot --gif --vs <dir>`). */

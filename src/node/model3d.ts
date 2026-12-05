@@ -68,6 +68,10 @@ export interface TurnaroundOpts {
   dirs?: number;
   /** Size of each view cell in pixels (default 160). */
   size?: number;
+  /** Model yaw rotation offset in degrees around Z (rotates reference front to face S; default 0). */
+  yaw?: number;
+  /** Solid background RGBA color for empty cell pixels (default flat mid grey). */
+  bg?: number;
 }
 
 const GAP = 2, GAP_C = 0x1b1b22ff, EMPTY = 0x8c8c96ff, LABEL = 0xd8d8e0ff;
@@ -794,6 +798,8 @@ export function studyModel3d(path: string, opts: TurnaroundOpts & LoadModelOpts 
     pitch: opts.pitch ?? 20,
     dirs: opts.dirs ?? 5,
     size: opts.size ?? 160,
+    yaw: opts.yaw,
+    bg: opts.bg,
   });
   const dx = model.max[0] - model.min[0], dy = model.max[1] - model.min[1], dz = model.max[2] - model.min[2];
   const cx = (model.min[0] + model.max[0]) * 0.5;
@@ -880,7 +886,10 @@ export function renderModelTurnaround(model: Model3D, opts: TurnaroundOpts = {})
   const pitch = opts.pitch ?? 20;
   const dirsCount = opts.dirs ?? 5;
   const size = opts.size ?? 160;
+  const yawOff = opts.yaw ?? 0;
+  const bg = opts.bg ?? EMPTY;
   if (!(Number.isFinite(pitch) && pitch >= -90 && pitch <= 90)) throw new PxError(`--pitch is degrees down (-90 to 90), got ${pitch}`);
+  if (!Number.isFinite(yawOff)) throw new PxError(`--yaw is degrees around Z, got ${yawOff}`);
   const views = DIR_SETS[dirsCount];
   if (!views) throw new PxError(`--dirs takes 1, 4, 5 or 8 (got ${dirsCount})`);
   if (!(Number.isInteger(size) && size >= 16 && size <= 512)) throw new PxError(`--size is a whole cell size 16..512, got ${size}`);
@@ -889,7 +898,7 @@ export function renderModelTurnaround(model: Model3D, opts: TurnaroundOpts = {})
   const cx = (min[0] + max[0]) * 0.5, cy = (min[1] + max[1]) * 0.5, cz = (min[2] + max[2]) * 0.5;
 
   // Compute uniform scale across all requested views so every direction compares at 1:1 proportions.
-  const bases = views.map((v) => orthoBasis({ kind: "side", yaw: 180 - v.heading, pitch }));
+  const bases = views.map((v) => orthoBasis({ kind: "side", yaw: 180 - v.heading + yawOff, pitch }));
   let maxHalfU = 1e-6, minV = Infinity, maxV = -Infinity;
   for (const b of bases) {
     const [rx, ry, rz] = b.R, [ux, uy, uz] = b.U;
@@ -940,7 +949,7 @@ export function renderModelTurnaround(model: Model3D, opts: TurnaroundOpts = {})
 
     const cell = new Img(size, size + labelH).fill(GAP_C);
     const data = cell.data;
-    for (let i = 0; i < size * size; i++) { data[i] = EMPTY; zbuf[i] = Infinity; }
+    for (let i = 0; i < size * size; i++) { data[i] = bg; zbuf[i] = Infinity; }
 
     for (let t = 0; t < triangles; t++) {
       const i0 = tris[t * 3], i1 = tris[t * 3 + 1], i2 = tris[t * 3 + 2];

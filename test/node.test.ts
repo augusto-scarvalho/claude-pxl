@@ -1710,3 +1710,87 @@ test("Wave E CLI: pxl study --px 1 and frame-folder PNG sequence input", async (
     assert.match(rFolder.out, /right at 4\.00 px\/frame/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("CLI review ergonomics: --bg, --labels (PNG rows & uniform GIF grids + globs), --yaw 3D, build --share --bg, and friendly hints", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pxl-rev-"));
+  const run = async (argv: string[]) => {
+    const out: string[] = [], err: string[] = [], logFn = console.log, errFn = console.error;
+    console.log = (s: string) => out.push(String(s));
+    console.error = (s: string) => err.push(String(s));
+    try { const code = await main(argv); return { code, out: out.join("\n"), err: err.join("\n") }; }
+    finally { console.log = logFn; console.error = errFn; }
+  };
+  try {
+    const file = join(dir, "art.px.js");
+    writeFileSync(file, `use("pico8")
+sprite("hero_idle", { w: 4, h: 4 }, (c) => c.px(2, 2, "8"))
+anim("hero_a", { w: 4, h: 4, frames: 2, fps: 8 }, (c) => c.px(1 + c.frame, 2, "8"))
+anim("hero_b", { w: 6, h: 5, frames: 2, fps: 8 }, (c) => c.px(2 + c.frame, 3, "b"))
+`);
+    const bgHex = "#363a44", bgPx = pack(0x36, 0x3a, 0x44);
+
+    // 1. shot --bg on PNG and --labels on multi-row --frames all
+    const pngPlain = join(dir, "plain.png"), pngLabeled = join(dir, "labeled.png");
+    const rPlain = await run(["shot", file, "hero_a", "hero_b", "--frames", "all", "--scale", "1", "--bg", bgHex, "--out", pngPlain]);
+    assert.equal(rPlain.code, 0, rPlain.err);
+    const rLab = await run(["shot", file, "hero_a", "hero_b", "--frames", "all", "--scale", "1", "--bg", bgHex, "--labels", "--out", pngLabeled]);
+    assert.equal(rLab.code, 0, rLab.err);
+    const imPlain = decodePng(readFileSync(pngPlain)), imLab = decodePng(readFileSync(pngLabeled));
+    assert.equal(imPlain.get(0, 0), bgPx, "transparent sprite pixel matted onto --bg");
+    assert.ok(imLab.w > imPlain.w, "--labels adds a left label gutter to multi-row PNG shots");
+
+    // 2. shot --gif --cols 2 --labels --bg (uniform cells across mixed sizes + glob expansion)
+    const gifPath = join(dir, "grid.gif");
+    const rGif = await run(["shot", file, "hero_*", "--gif", "--cols", "2", "--labels", "--bg", bgHex, "--scale", "1", "--out", gifPath]);
+    assert.equal(rGif.code, 0, rGif.err);
+    const g = decodeGif(readFileSync(gifPath));
+    assert.match(rGif.out, /across: hero_idle, hero_a, hero_b/, "glob expands into individual clips under --gif");
+    assert.ok(g.frames.length >= 2, "expanded glob animates");
+    assert.equal(g.frames[0].img.get(0, 0), bgPx, "GIF cell background matches --bg");
+    // 3 cells in 2 columns -> 2 rows, each cell uniformly padded to max(6, labelW) x (5 + 7)
+    assert.ok(g.h >= (5 + 7) * 2 + 2, `2 uniform labelled rows expected, got h=${g.h}`);
+
+    // 3. build --share 2 --bg #363a44 vs default transparent share
+    const outTrans = join(dir, "out_t"), outBg = join(dir, "out_bg");
+    assert.equal((await run(["build", file, "--out", outTrans, "--share", "2", "--no-preview", "--quiet"])).code, 0);
+    assert.equal((await run(["build", file, "--out", outBg, "--share", "2", "--bg", bgHex, "--no-preview", "--quiet"])).code, 0);
+    const shPngT = decodePng(readFileSync(join(outTrans, "share", "hero_idle.png")));
+    const shPngB = decodePng(readFileSync(join(outBg, "share", "hero_idle.png")));
+    const shGifB = decodeGif(readFileSync(join(outBg, "share", "hero_a.gif")));
+    assert.equal(shPngT.get(0, 0), TRANSPARENT, "default --share keeps corners transparent");
+    assert.equal(shPngB.get(0, 0), bgPx, "--share --bg composites PNG corners onto bg");
+    assert.equal(shGifB.frames[0].img.get(0, 0), bgPx, "--share --bg composites GIF corners onto bg");
+
+    // 4. 3D model shot & study with --yaw and --bg (asymmetric rectangular slab: 2 wide x 0.4 deep x 1 tall)
+    const objPath = join(dir, "slab.obj");
+    writeFileSync(objPath, [
+      "v -1 0 -0.2", "v 1 0 -0.2", "v 1 1 -0.2", "v -1 1 -0.2",
+      "v -1 0 0.2", "v 1 0 0.2", "v 1 1 0.2", "v -1 1 0.2",
+      "f 1 2 3 4", "f 5 8 7 6", "f 1 5 6 2", "f 4 3 7 8", "f 1 4 8 5", "f 2 6 7 3",
+    ].join("\n") + "\n");
+    const m0 = join(dir, "m0.png"), m90 = join(dir, "m90.png");
+    assert.equal((await run(["shot", objPath, "--dirs", "1", "--size", "32", "--scale", "1", "--bg", bgHex, "--out", m0])).code, 0);
+    assert.equal((await run(["shot", objPath, "--dirs", "1", "--size", "32", "--scale", "1", "--bg", bgHex, "--yaw", "90", "--out", m90])).code, 0);
+    const im0 = decodePng(readFileSync(m0)), im90 = decodePng(readFileSync(m90));
+    assert.equal(im0.get(0, 0), bgPx, "3D turnaround shot uses --bg fill");
+    const fgCols = (im: Img) => {
+      let minX = im.w, maxX = -1;
+      for (let y = 0; y < 32; y++) for (let x = 0; x < im.w; x++) if (im.get(x, y) !== bgPx) { if (x < minX) minX = x; if (x > maxX) maxX = x; }
+      return maxX - minX + 1;
+    };
+    assert.ok(fgCols(im0) > fgCols(im90) * 2, `--yaw 90 rotates slab edge-on: yaw0=${fgCols(im0)}px vs yaw90=${fgCols(im90)}px`);
+    const stYaw = await run(["study", objPath, "--dirs", "1", "--size", "32", "--yaw", "90", "--bg", bgHex, "--no-out"]);
+    assert.equal(stYaw.code, 0, stYaw.err);
+
+    // 5. Friendly CLI hints for ascii --only and unknown commands
+    const rAsc = await run(["ascii", file, "--only", "hero_idle"]);
+    assert.equal(rAsc.code, 1);
+    assert.match(rAsc.err, /asset names positionally/);
+    const rRen = await run(["render", file]);
+    assert.equal(rRen.code, 2);
+    assert.match(rRen.err, /did you mean 'build' or 'shot'/);
+    const rTypo = await run(["shott", file]);
+    assert.equal(rTypo.code, 2);
+    assert.match(rTypo.err, /did you mean 'shot'/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

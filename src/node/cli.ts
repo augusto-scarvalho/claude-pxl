@@ -1,6 +1,6 @@
 // pxl command line.
 import { basename, dirname, join, resolve } from "node:path";
-import { PxError, wrap } from "../core/errors.ts";
+import { PxError, didYouMean, wrap } from "../core/errors.ts";
 import { type Color, TRANSPARENT, pack, toHex } from "../core/color.ts";
 import { edgeFlaws, lineFlaws } from "../core/vision.ts";
 import { Palette } from "../core/palette.ts";
@@ -28,7 +28,7 @@ import { storeLines } from "./store.ts";
 const EDGE_RINGS: ["steps" | "doubled" | "tips" | "bridges" | "notches" | "gaps" | "corners", number][] = [["steps", 0xe8202aff], ["doubled", 0xff8c14ff], ["tips", 0xd020d0ff], ["bridges", 0xd020d0ff], ["notches", 0x10c8e0ff], ["gaps", 0xffe020ff], ["corners", 0x20c040ff]];
 import { edit, inspect } from "./edit.ts";
 import { setKnobInSource } from "../core/world3d.ts";
-import { type Boxes, type Sockets, cellRow, clipFromDir, commonPrefix, diffRow, frameCount, frameTime, greyRow, labelledCells, membersRow, otherVersion, pastLoop, shotChanges, shotFrame, shotRow, shotRowFromDir, stack } from "./shot.ts";
+import { type Boxes, type Sockets, cellRow, clipFromDir, commonPrefix, diffRow, frameCount, frameTime, greyRow, labelledCells, labelledRows, membersRow, otherVersion, parseBgColor, pastLoop, shotChanges, shotFrame, shotRow, shotRowFromDir, stack } from "./shot.ts";
 import { analyzeMesh, loadModel3d, renderModelTurnaround, studyModel3d } from "./model3d.ts";
 import { exportBlendToGlb, importGlbToBlend } from "./blender.ts";
 import { help } from "./help.ts";
@@ -64,12 +64,13 @@ const USAGE = `pxl — pixel-art DSL
       its own height at the px a meter; in the genre's tones and ink; a cell alone (side, topdown at 45 degrees, iso, hd2d):
       3 tones at 16-32 px. Built to out/_draft/ (or DIR): the ✎ draft to clean by hand, or ◐ to look
       at. A 2D entry is redrawn simpler at a new density, never drafted.
-  pxl build <art.px.js> [--out DIR] [--only a,b] [--all] [--scale N] [--share N] [--no-preview] [--aseprite] [--list] [--every N] [--profile] [--world] [--quiet | -q]
+  pxl build <art.px.js> [--out DIR] [--only a,b] [--all] [--scale N] [--share N [--bg #hex]] [--no-preview] [--aseprite] [--list] [--every N] [--profile] [--world] [--quiet | -q]
       Build PNGs (out/sprites, out/scenes, out/anims strips + JSON + GIF, sheets + JSON) and
       previews (out/_preview; animated assets also get a .gif): the file's own assets, sheets and
       scenes (what they use from its includes drawn in them); what an included file defines only
       when --only names it, or all of it with --all (a file of includes alone writes theirs). --share N also writes out/share/:
-      each asset N times bigger, nearest neighbour, clear kept, no checker or grid (and a GIF when
+      each asset N times bigger, nearest neighbour, clear kept (or matted onto --bg #hex so dark
+      outlines stay legible on dark GIF viewers), no checker or grid (and a GIF when
       it moves), to post; a PNG past 16,777,216 px after the scale (4096x4096; an anim's PNG is its
       frames in one sheet) is not written, said in its line (the GIF is). A whole file of more than 12 assets
       prints a count of what it wrote; --only and --list print a line per asset (size, frames,
@@ -165,18 +166,20 @@ const USAGE = `pxl — pixel-art DSL
       what is placed by a relation to it moves too), searched without a model and written into the file
       where the number is (a computed one is said and left); it says each change, and the rules
       that held still hold (a scene's checked rebuilt before anything is written).
-  pxl shot <art.px.js> <name | a+b | sheet | group | glob> [<name> | <other.px.js>:<name> | <image or clip> ...] [--frames a,b,c | a-b | all] [--at x,y,w,h ...] [--cols N] [--scale N] [--vs <git rev | file | dir>] [--diff] [--grey] [--ref] [--boxes] [--sockets] [--gif [--every N]] [--world [--every N]] [--quiet | -q] [--out DIR | FILE.png | FILE.gif]
-  pxl shot <image or clip> [<image or clip> ...] [--frames a,b,c | a-b | all] [--at x,y,w,h ...] [--cols N] [--scale N] [--grey] [--gif] [--quiet | -q] [--out DIR | FILE.png | FILE.gif]
-  pxl shot <model.glb | model.obj | model.stl | file.blend> [--pitch N] [--dirs 1|4|5|8] [--size N] [--up z|y] [--scale N] [--grey] [--quiet | -q] [--out DIR | FILE.png]
+  pxl shot <art.px.js> <name | a+b | sheet | group | glob> [<name> | <other.px.js>:<name> | <image or clip> ...] [--frames a,b,c | a-b | all] [--at x,y,w,h ...] [--cols N] [--scale N] [--bg #hex] [--labels] [--vs <git rev | file | dir>] [--diff] [--grey] [--ref] [--boxes] [--sockets] [--gif [--every N]] [--world [--every N]] [--quiet | -q] [--out DIR | FILE.png | FILE.gif]
+  pxl shot <image or clip> [<image or clip> ...] [--frames a,b,c | a-b | all] [--at x,y,w,h ...] [--cols N] [--scale N] [--bg #hex] [--labels] [--grey] [--gif] [--quiet | -q] [--out DIR | FILE.png | FILE.gif]
+  pxl shot <model.glb | model.obj | model.stl | file.blend> [--pitch N] [--yaw N] [--dirs 1|4|5|8] [--size N] [--up z|y] [--bg #hex] [--scale N] [--grey] [--quiet | -q] [--out DIR | FILE.png]
       A picture to look at: those frames of the asset (numbered as for --frame; default 0; an anim's
       past its loop too, at their own time: N, its frame count, is the frame one loop on; a clip's or an
       anim's that plays once past its end are said, "it has 4 frames (0-3): 6, 9 left out") cropped
       to the region, side by side (in rows when too wide for one: a contact sheet), enlarged,
-      written to <out>/_shot/<name>.png (or straight to FILE.png / FILE.gif when --out ends in .png/.gif); clear shows as a mid grey. A sheet: as the build packs it; a
+      written to <out>/_shot/<name>.png (or straight to FILE.png / FILE.gif when --out ends in .png/.gif); clear shows as a mid grey (override with --bg #hex). A sheet: as the build packs it; a
       group or a glob ("car_*"): its members side by side, each labelled with what its name adds (n,
       nne, ne...), checked together. Join names with "+" (a+b+c) to put labelled cells side by side
       on one row (spaces start new rows: wolf_s+wolf_w horse_s+horse_w); --cols N wraps entries,
-      glob members or --gif cells into N columns per row. --quiet (-q) prints only the path, warnings
+      glob members or --gif cells into N columns per row. --labels adds a left label gutter to each
+      multi-row strip (great with --frames all) and draws centred uniform-cell labels under --gif grid
+      cells (stripping shared name prefixes). --quiet (-q) prints only the path, warnings
       and explicit --diff/--boxes/--sockets output (omitting LOOK lines and non-warning notes). --vs puts the same
       shot of another version above it (a git revision, another .px.js file, or a folder of built strips/PNGs;
       also works with --gif to stack before/after animated GIFs on one clock); --diff adds a row with the pixels that changed in red and says per frame how many
@@ -228,7 +231,7 @@ const USAGE = `pxl — pixel-art DSL
       read at 1x), the rows to draw a figure to; two pictures compare against each other. --pixels
       prints a pixel-by-pixel color diff (changed count, bbox, LEFT | RIGHT | DIFF and color hex legend;
       --at x,y,w,h crops the diff window).
-  pxl study <picture | gif | video | folder | model.glb | model.obj | model.stl | file.blend> [--at x,y,w,h] [--from S] [--seconds S] [--fps N] [--colors N] [--to WxH] [--px N] [--up z|y] [--out DIR | --no-out]
+  pxl study <picture | gif | video | folder | model.glb | model.obj | model.stl | file.blend> [--at x,y,w,h] [--from S] [--seconds S] [--fps N] [--colors N] [--to WxH] [--px N] [--up z|y] [--yaw N] [--bg #hex] [--out DIR | --no-out]
       Learn from finished art or a reference: what it is made of and what to use in pxl to make the
       same. Pixel art (an upscale found by its grid, blurred or not; --px 1 forces 1x native pixel art,
       or --px N when the size it finds is wrong, as on a blurred copy read at half its pixel) is read at 1x: its palette and ramps
@@ -288,9 +291,12 @@ interface Args {
   boxes?: boolean;
   sockets?: boolean;
   pitch?: number;
+  yaw?: number;
   dirs?: number;
   size?: number;
   up?: "y" | "z";
+  bg?: number;
+  labels?: boolean;
   renders?: string;
   brief?: boolean;
   trim?: boolean;
@@ -376,8 +382,11 @@ function parse(argv: string[]): Args {
     else if (v === "--boxes") a.boxes = true;
     else if (v === "--sockets") a.sockets = true;
     else if (v === "--pitch") a.pitch = Number(val());
+    else if (v === "--yaw") a.yaw = Number(val());
     else if (v === "--dirs") a.dirs = Number(val());
     else if (v === "--size") a.size = Number(val());
+    else if (v === "--bg") a.bg = parseBgColor(val());
+    else if (v === "--labels") a.labels = true;
     else if (v === "--up") {
       const u = val().toLowerCase();
       if (u !== "y" && u !== "z") throw new PxError(`--up must be "z" or "y", got ${JSON.stringify(u)}`);
@@ -453,7 +462,7 @@ const runs = (v: number[]) => v.reduce<[number, number][]>((r, x) => { const l =
 /** An art file's name, for what a look keeps for the next one (two files' "meadow" in one out dir). */
 const fileTag = (f: string) => basename(f).replace(/\.(px\.)?[jt]s$/, "").replace(/[^\w.-]/g, "_");
 /** Cells in rows of `cols` at most: a long clip as lines of frames, not one strip. */
-const wrapRow = (imgs: Img[], regions: (number[] | undefined)[], cols = 12) => (imgs.length <= cols || regions.length > 1 ? cellRow(imgs, regions) : stack(Array.from({ length: Math.ceil(imgs.length / cols) }, (_, r) => cellRow(imgs.slice(r * cols, (r + 1) * cols), regions))));
+const wrapRow = (imgs: Img[], regions: (number[] | undefined)[], cols = 12, bg?: number) => (imgs.length <= cols || regions.length > 1 ? cellRow(imgs, regions, bg) : stack(Array.from({ length: Math.ceil(imgs.length / cols) }, (_, r) => cellRow(imgs.slice(r * cols, (r + 1) * cols), regions, bg))));
 
 /** Normalize Git Bash / MSYS POSIX drive paths (`/c/foo/bar` -> `C:/foo/bar`) on Windows, including `path:asset` specs. */
 export function normWinSpec(s: string): string {
@@ -486,7 +495,7 @@ export async function main(argv: string[]): Promise<number> {
   try {
     switch (a.cmd) {
       case "build": {
-        const build = () => { const p = loadProject(file, { wholeWorld: a.world }); startWorkers(p, file, { wholeWorld: a.world }, "build"); return { p, r: writeOutputs(p, outDir, { only: a.only, all: a.all, preview: a.preview, scale: a.scale, aseprite: a.aseprite, every: a.every, share: a.share }) }; };
+        const build = () => { const p = loadProject(file, { wholeWorld: a.world }); startWorkers(p, file, { wholeWorld: a.world }, "build"); return { p, r: writeOutputs(p, outDir, { only: a.only, all: a.all, preview: a.preview, scale: a.scale, aseprite: a.aseprite, every: a.every, share: a.share, shareBg: a.bg }) }; };
         let report = "";
         const { p, r } = a.profile ? await profiled(build).then(({ result, profile, left }) => { report = profileReport(profile, [file, ...result.p.files], result.r.times, left, result.p.offWhy, result.p.made, 10, result.r.fileWrites); return result; }) : build();
         for (const l of p.logsOut) console.log(`log: ${l}`);
@@ -510,6 +519,7 @@ export async function main(argv: string[]): Promise<number> {
         return r.errors.length ? 1 : 0;
       }
       case "ascii": {
+        if (a.only) throw new PxError("ascii takes asset names positionally, not --only: pxl ascii <file> <name> [<name> ...]");
         if (!a.rest.length) throw new PxError("ascii needs an asset name: pxl ascii <file> <name> [<name> ...]");
         if (a.at && a.at.length !== 4) throw new PxError("ascii --at needs a region x,y,w,h (e.g. --at 0,10,20,24)");
         const p = loadProject(file);
@@ -537,7 +547,7 @@ export async function main(argv: string[]): Promise<number> {
               target = join(tmpDir, "export.glb");
               exportBlendToGlb(file, target, { frame: a.frame });
             }
-            const r = studyModel3d(target, { up: a.up, pitch: a.pitch, dirs: a.dirs, size: a.size });
+            const r = studyModel3d(target, { up: a.up, pitch: a.pitch, yaw: a.yaw, dirs: a.dirs, size: a.size, bg: a.bg });
             // Preserve the original filename in header when exported from .blend
             if (BLEND3D.test(file) && r.text.length) r.text[0] = r.text[0].replace(basename(target), basename(file));
             if (a.out === false) { for (const l of r.text) console.log(l); return 0; }
@@ -781,7 +791,7 @@ export async function main(argv: string[]): Promise<number> {
               exportBlendToGlb(file, target, { frame: a.frame });
             }
             const model = loadModel3d(target, { up: a.up });
-            const { img, labels, pitch, size } = renderModelTurnaround(model, { pitch: a.pitch, dirs: a.dirs, size: a.size });
+            const { img, labels, pitch, size } = renderModelTurnaround(model, { pitch: a.pitch, yaw: a.yaw, dirs: a.dirs, size: a.size, bg: a.bg });
             const sheet = a.grey ? stack([img, greyRow(img)]) : img;
             const k = a.scale ?? 1;
             const direct = typeof a.out === "string" && /\.png$/i.test(a.out) ? resolve(normWinSpec(a.out)) : undefined;
@@ -847,7 +857,7 @@ export async function main(argv: string[]): Promise<number> {
                 const m = readMedia(resolve(e)), want = own ?? a.frames;
                 const pick = (a.allFrames && !own) || (!want && m.frames.length > 1) ? m.frames.map((_, i) => i) : (want ?? [0]).filter((f) => f < m.frames.length);
                 if (!pick.length) throw new PxError(`${e}: it has ${m.frames.length} frame${m.frames.length === 1 ? "" : "s"} (0-${m.frames.length - 1})`);
-                out.push({ img: wrapRow(pick.map((f) => m.frames[f]), regions), name: basename(e).replace(MEDIA, "") });
+                out.push({ img: wrapRow(pick.map((f) => m.frames[f]), regions, 12, a.bg), name: basename(e).replace(MEDIA, "") });
                 continue;
               }
               const m = /^(.+\.px\.(?:js|ts)):([^:]+)$/.exec(e), s = m ? { file: resolve(m[1]), name: m[2] } : { file, name: e };
@@ -855,8 +865,8 @@ export async function main(argv: string[]): Promise<number> {
               if (p.assets.has(s.name)) {
                 const frames = own ?? framesFor(p, s.name);
                 const img = frames.length > 1 || regions.length > 1
-                  ? wrapRow(frames.map((f) => shotFrame(p, s.name, f, a.ref, boxes, sockets)), regions)
-                  : a.at ? cellRow([shotFrame(p, s.name, frames[0], a.ref, boxes, sockets)], [a.at])
+                  ? wrapRow(frames.map((f) => shotFrame(p, s.name, f, a.ref, boxes, sockets)), regions, 12, a.bg)
+                  : a.at ? cellRow([shotFrame(p, s.name, frames[0], a.ref, boxes, sockets)], [a.at], a.bg)
                   : shotFrame(p, s.name, frames[0], a.ref, boxes, sockets);
                 out.push({ img, name: s.name, file: s.file, checkNames: [s.name] });
                 continue;
@@ -867,7 +877,7 @@ export async function main(argv: string[]): Promise<number> {
                 const names = [...new Set(p.candidates(s.name))], f0 = own?.[0] ?? a.frames?.[0] ?? a.frame ?? 0;
                 for (const nm of names) {
                   const raw = shotFrame(p, nm, Math.min(f0, frameCount(p, nm) - 1), a.ref, boxes, sockets);
-                  out.push({ img: a.at ? cellRow([raw], [a.at]) : raw, name: nm, file: s.file, checkNames: [nm] });
+                  out.push({ img: a.at ? cellRow([raw], [a.at], a.bg) : raw, name: nm, file: s.file, checkNames: [nm] });
                 }
                 continue;
               }
@@ -879,7 +889,7 @@ export async function main(argv: string[]): Promise<number> {
           const allCells = rowGroups.flat();
           const pre = commonPrefix(allCells.map((c) => c.name));
           const cols = a.cols ?? 16;
-          const rows = rowGroups.map((grp) => labelledCells(grp.map((c) => ({ img: c.img, label: c.name.slice(pre.length) || c.name })), cols));
+          const rows = rowGroups.map((grp) => labelledCells(grp.map((c) => ({ img: c.img, label: c.name.slice(pre.length) || c.name })), cols, a.bg));
           const sheet = a.grey ? stack([stack(rows), greyRow(stack(rows))]) : stack(rows);
           const k = a.scale ?? Math.max(1, Math.min(16, Math.floor(Math.sqrt(600000 / (sheet.w * sheet.h))), Math.floor(1568 / Math.max(sheet.w, sheet.h))));
           const path = directOut ?? join(outDir, "_shot", allCells.map((c) => c.name).join("+").replace(/[^\w.+-]/g, "_").slice(0, 100) + ".png");
@@ -902,18 +912,20 @@ export async function main(argv: string[]): Promise<number> {
           return 0;
         }
         const flatEntries = a.gif ? entries.flatMap((e) => (isPackExpr(e) ? e.split("+").filter(Boolean) : [e])) : entries;
-        const shots = flatEntries.map((at): { png?: string; file?: string; name: string; img?: Img; names?: string[]; members?: boolean; own?: number[] } => {
+        type ShotEntry = { png?: string; file?: string; name: string; img?: Img; names?: string[]; members?: boolean; own?: number[] };
+        const shots: ShotEntry[] = flatEntries.flatMap((at): ShotEntry[] => {
           const e = normWinSpec(bare(at)), own = bare(at) !== at ? [Number(at.slice(bare(at).length + 1))] : undefined;
-          if (MEDIA.test(e)) return { png: resolve(e), name: basename(e).replace(MEDIA, ""), own };
-          const m = /^(.+\.px\.(?:js|ts)):([^:]+)$/.exec(e), s = m ? { file: resolve(m[1]), name: m[2], own } : { file, name: e, own };
-          // a sheet as it is packed; a group's or a glob's members in a row, each labelled
-          const p = proj(s.file);
-          if (p.assets.has(s.name)) return s;
+          if (MEDIA.test(e)) return [{ png: resolve(e), name: basename(e).replace(MEDIA, ""), own }];
+          const m = /^(.+\.px\.(?:js|ts)):([^:]+)$/.exec(e), s: ShotEntry = m ? { file: resolve(m[1]), name: m[2], own } : { file, name: e, own };
+          // a sheet as it is packed; a group's or a glob's members (expanded as clips under --gif, else labelled row)
+          const p = proj(s.file!);
+          if (p.assets.has(s.name)) return [s];
           const sh = p.sheets.find((x) => x.name === s.name);
-          if (sh) return { ...s, img: packedSheet(p, sh).sheet, names: p.sheetNames(sh) };
-          if (!(p.groups.has(s.name) || s.name.includes("*"))) return s;
+          if (sh) return [{ ...s, img: packedSheet(p, sh).sheet, names: p.sheetNames(sh) }];
+          if (!(p.groups.has(s.name) || s.name.includes("*"))) return [s];
           const names = [...new Set(p.candidates(s.name))];
-          return { ...s, img: membersRow(p, names, s.own?.[0] ?? a.frames?.[0] ?? a.frame ?? 0, a.ref, boxes, sockets, a.cols ?? 16), names, members: true };
+          if (a.gif) return names.map((nm) => ({ file: s.file, name: nm, own }));
+          return [{ ...s, img: membersRow(p, names, s.own?.[0] ?? a.frames?.[0] ?? a.frame ?? 0, a.ref, boxes, sockets, a.cols ?? 16, a.bg), names, members: true }];
         });
         // --gif: the same things playing side by side (8 to a row, or --cols N), each its own loop on one clock as long
         // as the longest, a shorter one starting over; a cell per thing, its regions together in it.
@@ -933,7 +945,7 @@ export async function main(argv: string[]): Promise<number> {
             const cuts = [...new Set(pair.flatMap((c, i) => { const out: number[] = []; for (let st = 0; st < T; st += loops[i]) { let t = st; for (const m of c.ms) { if (t < T) out.push(t); t += m; } } return out; }))].sort((x, y) => x - y);
             const at = (i: number, t: number) => { let r = t % loops[i], f = 0; while (r >= pair[i].ms[f] && f < pair[i].ms.length - 1) r -= pair[i].ms[f++]; return f; };
             const sheets = cuts.map((t) => {
-              const wasRow = cellRow([wasClip.imgs[at(0, t)]], regions), nowRow = cellRow([nowClip.imgs[at(1, t)]], regions);
+              const wasRow = cellRow([wasClip.imgs[at(0, t)]], regions, a.bg), nowRow = cellRow([nowClip.imgs[at(1, t)]], regions, a.bg);
               const rows = [wasRow, nowRow];
               if (a.diff && wasRow.w === nowRow.w && wasRow.h === nowRow.h) rows.push(diffRow(wasRow, nowRow).img);
               return stack(rows);
@@ -960,7 +972,13 @@ export async function main(argv: string[]): Promise<number> {
           const loops = clips.map((c) => c.ms.reduce((x, y) => x + y, 0)), T = Math.max(...loops);
           const cuts = [...new Set(clips.flatMap((c, i) => { const out: number[] = []; for (let s = 0; s < T; s += loops[i]) { let t = s; for (const m of c.ms) { if (t < T) out.push(t); t += m; } } return out; }))].sort((x, y) => x - y);
           const at = (i: number, t: number) => { let r = t % loops[i], f = 0; while (r >= clips[i].ms[f] && f < clips[i].ms.length - 1) r -= clips[i].ms[f++]; return f; };
-          const sheets = cuts.map((t) => wrapRow(clips.map((c, i) => cellRow([c.imgs[at(i, t)]], regions)), [undefined], a.cols ?? 8));
+          const preGif = a.labels ? commonPrefix(shots.map((s) => s.name)) : "";
+          const gifLabels = a.labels ? shots.map((s) => s.name.slice(preGif.length) || s.name) : [];
+          const sheets = cuts.map((t) => (
+            a.labels
+              ? labelledCells(clips.map((c, i) => ({ img: cellRow([c.imgs[at(i, t)]], regions, a.bg), label: gifLabels[i] })), a.cols ?? 8, a.bg, true)
+              : wrapRow(clips.map((c, i) => cellRow([c.imgs[at(i, t)]], regions, a.bg)), [undefined], a.cols ?? 8, a.bg)
+          ));
           const k = a.scale ?? Math.max(1, Math.min(8, Math.floor(1024 / Math.max(sheets[0].w, sheets[0].h))));
           const path = directOut ?? join(outDir, "_shot", shots.map((s) => s.name).join("+").replace(/[^\w.+-]/g, "_").slice(0, 100) + ".gif");
           mkdirSync(dirname(path), { recursive: true });
@@ -1001,11 +1019,11 @@ export async function main(argv: string[]): Promise<number> {
               const m = readMedia(s.png!), want = s.own ?? a.frames, left = past(m.frames.length, want ?? []);
               const pick = (a.allFrames && !s.own) || (!want && m.frames.length > 1) ? m.frames.map((_, i) => i) : (want ?? [0]).filter((f) => f < m.frames.length);
               if (!pick.length) throw new PxError(`${s.png}: it has ${m.frames.length} frame${m.frames.length === 1 ? "" : "s"} (0-${m.frames.length - 1})`);
-              return { ...s, row: wrapRow(pick.map((f) => m.frames[f]), regions), picked: pick, note: m.frames.length > 1 || m.drawnAt || left ? `${basename(s.png!)}: ${m.kind}${m.drawnAt ? `, drawn at ${m.drawnAt.sx}x, shown at 1x` : ""}${m.frames.length > 1 ? `, frames ${pick.length === m.frames.length ? `all ${m.frames.length}` : pick.join(",")}, ms ${runs(pick.map((f) => m.ms[f]))}` : ""}${left ? `; ${left}` : ""}` : "" };
+              return { ...s, row: wrapRow(pick.map((f) => m.frames[f]), regions, 12, a.bg), picked: pick, note: m.frames.length > 1 || m.drawnAt || left ? `${basename(s.png!)}: ${m.kind}${m.drawnAt ? `, drawn at ${m.drawnAt.sx}x, shown at 1x` : ""}${m.frames.length > 1 ? `, frames ${pick.length === m.frames.length ? `all ${m.frames.length}` : pick.join(",")}, ms ${runs(pick.map((f) => m.ms[f]))}` : ""}${left ? `; ${left}` : ""}` : "" };
             }
-            if ("img" in s) return { ...s, row: wrapRow([s.img!], regions), note: `${s.name}: ${s.members ? `${s.names!.length} members, left to right, each labelled with what its name adds` : `the sheet, ${s.img!.w}x${s.img!.h}, ${s.names!.length} entries`}` };
+            if ("img" in s) return { ...s, row: wrapRow([s.img!], regions, 12, a.bg), note: `${s.name}: ${s.members ? `${s.names!.length} members, left to right, each labelled with what its name adds` : `the sheet, ${s.img!.w}x${s.img!.h}, ${s.names!.length} entries`}` };
             const p = proj(s.file!), frames = s.own ?? framesFor(p, s.name), left = s.own ? "" : pastOf(p, s.name);
-            return { ...s, row: wrapRow(frames.map((f) => shotFrame(p, s.name, f, a.ref, boxes, sockets)), regions), frames, note: left && `${s.name}: ${left}` };
+            return { ...s, row: wrapRow(frames.map((f) => shotFrame(p, s.name, f, a.ref, boxes, sockets)), regions, 12, a.bg), frames, note: left && `${s.name}: ${left}` };
           });
           // --diff between the two rows (a frozen cell and its live render, a saved build and the new one): the
           // pixels that changed in a row under them, and per frame how many and where
@@ -1018,7 +1036,11 @@ export async function main(argv: string[]): Promise<number> {
             rows.push(diffRow(x, y).img);
             changes = shotChanges(x, y, f, a.at, Math.min(f.length, 12));
           }
-          const sheet = a.grey ? stack([stack(rows), greyRow(stack(rows))]) : stack(rows), k = a.scale ?? Math.max(1, Math.min(16, Math.floor(Math.sqrt(600000 / (sheet.w * sheet.h))), Math.floor(1568 / Math.max(sheet.w, sheet.h))));
+          const preRow = a.labels ? commonPrefix(many.map((s) => s.name)) : "";
+          const stacked = a.labels
+            ? labelledRows(rows.map((img, i) => ({ img, label: i < many.length ? (many[i].name.slice(preRow.length) || many[i].name) : "diff" })))
+            : stack(rows);
+          const sheet = a.grey ? stack([stacked, greyRow(stacked)]) : stacked, k = a.scale ?? Math.max(1, Math.min(16, Math.floor(Math.sqrt(600000 / (sheet.w * sheet.h))), Math.floor(1568 / Math.max(sheet.w, sheet.h))));
           const path = directOut ?? join(outDir, "_shot", many.map((s) => s.name).join("+").replace(/[^\w.+-]/g, "_").slice(0, 100) + ".png");
           writePng(path, sheet.scale(k));
           // each row's frames (they differ when a still sprite sits among anims)
@@ -1041,13 +1063,13 @@ export async function main(argv: string[]): Promise<number> {
           flushLogs();
           return 0;
         }
-        const { name, own } = shots[0], p = proj(shots[0].file!), frames = own ?? framesFor(p, name), now = shotRow(p, name, frames, a.at, a.ref, boxes, sockets);
+        const { name, own } = shots[0], p = proj(shots[0].file!), frames = own ?? framesFor(p, name), now = shotRow(p, name, frames, a.at, a.ref, boxes, sockets, a.bg);
         const rows = [now];
         if (a.vs) {
           const o = otherVersion(file, normWinSpec(a.vs));
           let was: Img;
           try {
-            was = o.dir ? shotRowFromDir(o.dir, name, frames, a.at) : shotRow(loadProject(o.path, {}, o.read), name, frames, a.at, a.ref, boxes, sockets);
+            was = o.dir ? shotRowFromDir(o.dir, name, frames, a.at, a.bg) : shotRow(loadProject(o.path, {}, o.read), name, frames, a.at, a.ref, boxes, sockets, a.bg);
           } catch (e) { throw wrap(e).within(`--vs ${a.vs}`); }
           rows.unshift(was);
           if (a.diff) {
@@ -1057,14 +1079,15 @@ export async function main(argv: string[]): Promise<number> {
         } else if (a.diff) {
           // two frames of one asset: the second against the first (0 and N: the loop's seam)
           if (frames.length !== 2) throw new PxError(`shot --diff on one asset compares two of its frames (--frames 0,N), got ${frames.join(",")}`);
-          const [x, y] = frames.map((f) => shotRow(p, name, [f], a.at, a.ref));
+          const [x, y] = frames.map((f) => shotRow(p, name, [f], a.at, a.ref, undefined, undefined, a.bg));
           rows.push(diffRow(x, y).img);
           console.log(`frame ${frames[1]} against frame ${frames[0]}: ${shotChanges(x, y, [frames[1]], a.at)}`);
         }
         // as big as ~600k px allow (an image costs ~w*h/750 tokens: about what a preview costs), never
         // past the 1568 px a model is shown
-        if (a.grey) rows.push(greyRow(stack(rows)));
-        const sheet = stack(rows), k = a.scale ?? Math.max(1, Math.min(16, Math.floor(Math.sqrt(600000 / (sheet.w * sheet.h))), Math.floor(1568 / Math.max(sheet.w, sheet.h))));
+        const rowLabels = [...(a.vs ? [a.vs] : []), name, ...(a.diff ? ["diff"] : [])];
+        const stacked = a.labels ? labelledRows(rows.map((img, i) => ({ img, label: rowLabels[i] ?? name }))) : stack(rows);
+        const sheet = a.grey ? stack([stacked, greyRow(stacked)]) : stacked, k = a.scale ?? Math.max(1, Math.min(16, Math.floor(Math.sqrt(600000 / (sheet.w * sheet.h))), Math.floor(1568 / Math.max(sheet.w, sheet.h))));
         const base = directOut ? directOut.replace(/\.png$/i, "") : join(outDir, "_shot", name.replace(/[^\w.-]/g, "_")), path = directOut ?? base + ".png", last = join(outDir, "_shot", `${fileTag(file)}.${name.replace(/[^\w.-]/g, "_")}`);
         writePng(path, sheet.scale(k));
         if (a.quiet) console.log(`-> ${path} (${k}x)`);
@@ -1225,9 +1248,12 @@ export async function main(argv: string[]): Promise<number> {
         console.log(`pxl live viewer: ${s.url}  (watching ${file}; Ctrl+C to stop)`);
         return await new Promise<number>(() => {});
       }
-      default:
-        console.error(`unknown command '${a.cmd}'\n\n${USAGE}`);
+      default: {
+        const CMDS = ["build", "serve", "ascii", "list", "steps", "describe", "inspect", "edit", "check", "shot", "compare", "blind", "study", "blender", "lib", "help"];
+        const hint = a.cmd === "render" ? " (did you mean 'build' or 'shot'?)" : didYouMean(a.cmd, CMDS);
+        console.error(`unknown command '${a.cmd}'${hint}\n\n${USAGE}`);
         return 2;
+      }
     }
   } catch (e) {
     console.error("error: " + wrap(e).message);

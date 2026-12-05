@@ -30,8 +30,10 @@ export interface OutputOptions {
   aseprite?: boolean;
   /** Preview GIFs keep one frame in this many, each lasting as long (long loops; default 1). */
   every?: number;
-  /** Also write out/share/<name>.png (and .gif when it moves) at this whole scale: no checker, no grid, clear kept, to post. */
+  /** Also write out/share/<name>.png (and .gif when it moves) at this whole scale: no checker, no grid, clear kept (or matted onto `shareBg`), to post. */
   share?: number;
+  /** Optional solid RGBA background color to composite transparent pixels onto in `out/share/` outputs (avoids dark-viewer contrast loss on transparent GIFs). */
+  shareBg?: number;
 }
 
 /** A preview GIF past this size gets a note: a long loop enlarged makes many MB nobody opens. */
@@ -280,12 +282,19 @@ export function writeOutputs(p: Project, out: string, opts: OutputOptions = {}):
         if (def.kind === "anim" && frames.length > 1 && gifUnique === 1) info += ` -- static: all ${frames.length} frames identical`;
       }
       if (opts.share) {
-        // to post: the art itself enlarged by a whole number, nearest neighbour, nothing drawn over it; a PNG past the
+        // to post: the art itself enlarged by a whole number, nearest neighbour, nothing drawn over it (optionally matted onto shareBg); a PNG past the
         // 16,777,216 px an image holds once scaled (a long anim's strip) is left out and said, its GIF still written
-        const s = opts.share, drawn = def.kind === "anim" ? p.drawn(n) : [], art = drawn.length ? packSheet(drawn.map((f, i) => ({ name: `${n}_${i}`, img: f.img })), drawn.length).sheet : b.img;
+        const s = opts.share, bg = opts.shareBg;
+        const applyBg = (im: Img) => { if (bg === undefined) return im; const o = im.copy(); for (let i = 0; i < o.data.length; i++) if (o.data[i] === TRANSPARENT) o.data[i] = bg; return o; };
+        const drawn = def.kind === "anim" ? p.drawn(n) : [], art = applyBg(drawn.length ? packSheet(drawn.map((f, i) => ({ name: `${n}_${i}`, img: f.img })), drawn.length).sheet : b.img);
         if (art.w * art.h * s * s <= 16_777_216) writePng(join(out, "share", n + ".png"), art.scale(s));
         else info += ` -- share/${n}.png not written: ${drawn.length ? `its ${drawn.length} frames in one strip` : "it"} at ${s}x would be ${art.w * s}x${art.h * s} px, past the 16,777,216 an image holds${frames.length ? `; share/${n}.gif written, ${frames[0].img.w * s}x${frames[0].img.h * s}` : ""}`;
-        if (frames.length) write(join(out, "share", n + ".gif"), encodeGif(frames, { scale: s, palette: ownPal }));
+        if (frames.length) {
+          const shareFrames = bg !== undefined ? frames.map((f) => ({ ...f, img: applyBg(f.img) })) : frames;
+          const bgRgb = bg !== undefined ? bg >>> 8 : -1;
+          const sharePal = bg === undefined ? ownPal : (ownPal && ownPal.length < 255 ? (ownPal.includes(bgRgb) ? ownPal : [...ownPal, bgRgb]) : undefined);
+          write(join(out, "share", n + ".gif"), encodeGif(shareFrames, { scale: s, palette: sharePal }));
+        }
       }
       if (def.opts.layers) for (const l of b.layers) writePng(join(out, dir, n, l.name + ".png"), l.img);
       if (b.tilemaps) {
