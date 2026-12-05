@@ -98,6 +98,59 @@ function holesLook(frames: Img[]): string {
   const [n, x, y, w, ht, f] = h.flatMap((fr, i) => fr.areas.map((a) => [...a, i])).sort((a, b) => b[0] - a[0])[0];
   return `${h.reduce((s, fr) => s + fr.px.length, 0)} px of clear the figure encloses on frame${on.length > 1 ? "s" : ""} ${ranges(on)} where frame 0 has none (the largest ${n} px at ${x},${y} ${w}x${ht}, frame ${f}): a gap opened between parts, or one meant (shot rings them)`;
 }
+/**
+ * Detached 8-connected opaque islands per frame (every component smaller than the largest, when the largest
+ * has at least 16 px): catches thin limbs/talons that sub-pixel-drop into floating fragments or stray dots.
+ * On rig3d characters, checks `im.figureImg ?? im` so flying projectiles or spell sparks don't false-positive.
+ */
+export function disconnectedIslands(frames: Img[]): { px: number[]; areas: number[][] }[] {
+  return frames.map((raw) => {
+    const im = raw.figureImg ?? raw;
+    const W = im.w, H = im.h, seen = new Uint8Array(W * H);
+    const comps: { px: number[]; box: [number, number, number, number] }[] = [];
+    for (let s = 0; s < W * H; s++) {
+      if (seen[s] || (im.data[s] & 255) < 128) continue;
+      const px: number[] = [], st = [s];
+      let x0 = W, y0 = H, x1 = -1, y1 = -1;
+      seen[s] = 1;
+      while (st.length) {
+        const i = st.pop()!, x = i % W, y = (i - x) / W;
+        px.push(i);
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= H) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const nx = x + dx;
+            if (nx < 0 || nx >= W) continue;
+            const j = ny * W + nx;
+            if (!seen[j] && (im.data[j] & 255) >= 128) { seen[j] = 1; st.push(j); }
+          }
+        }
+      }
+      comps.push({ px, box: [x0, y0, x1 - x0 + 1, y1 - y0 + 1] });
+    }
+    if (comps.length <= 1) return { px: [], areas: [] };
+    comps.sort((a, b) => b.px.length - a.px.length);
+    if (comps[0].px.length < 16) return { px: [], areas: [] };
+    const extra = comps.slice(1);
+    return {
+      px: extra.flatMap((c) => c.px),
+      areas: extra.map((c) => [c.px.length, ...c.box]),
+    };
+  });
+}
+/** --edges's words for detached opaque islands (broken thin limbs, floating talons or stray pixels). */
+function islandsLook(frames: Img[]): string {
+  const is = disconnectedIslands(frames), on = is.map((f, i) => (f.areas.length ? i : -1)).filter((i) => i >= 0);
+  if (!on.length) return "";
+  const all = is.flatMap((fr, i) => fr.areas.map((a) => [...a, i])).sort((a, b) => b[0] - a[0]);
+  const [n, x, y, w, h, f] = all[0];
+  const total = is.reduce((s, fr) => s + fr.areas.length, 0);
+  const where = frames.length > 1 ? ` on frame${on.length > 1 ? "s" : ""} ${ranges(on)} (largest ${n} px at ${x},${y} ${w}x${h}, frame ${f})` : ` (largest ${n} px at ${x},${y} ${w}x${h})`;
+  return `${total} detached island${total > 1 ? "s" : ""}${where}: a thin limb or outline broke apart, or a floating detail meant`;
+}
 /** Drawn by hand somewhere: a grid string, grid() or runs(), here or in a layer (line(), curve() and code draw their own lines clean, or as they mean to). */
 const byHand = (items: Item[]): boolean => items.some((i) => typeof i === "string"
   || (typeof i === "object" && i !== null && ("__layer" in i ? byHand((i as { items: Item[] }).items) : "__op" in i && ["grid", "runs"].includes((i as { name: string }).name))));
@@ -464,6 +517,8 @@ export function checkProject(p: Project, opts: { names?: string[]; frame?: numbe
         if (words) notes.push(`${name} › LOOK: edges${loose ? " " : ": "}${words}`);
         const holes = fr.length > 1 && !loose ? holesLook(fr) : "";
         if (holes) notes.push(`${name} › LOOK: holes: ${holes}`);
+        const islands = !loose ? islandsLook(fr) : "";
+        if (islands) notes.push(`${name} › LOOK: islands: ${islands}`);
         if (img.retouchGaps?.length) {
           const [ax, ay] = (img.pivot ?? [0, 0]).map(Math.floor);
           const at = img.retouchGaps.slice(0, 6).map(([x, y]) => `${x - ax},${y - ay}`).join("; ");

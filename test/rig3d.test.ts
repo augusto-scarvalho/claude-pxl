@@ -725,4 +725,19 @@ views("ve", sdf.sphere(3).mat("g"), { ink: "k", anchor: [1, 1], mats: { e: { ram
   assert.ok(ve.emit && ve.emit[(vy - 1) * ve.w + (vx - 1)] > 0, "retouch with emitting key writes emit value");
   assert.equal(ve.emit[(vy - 1) * ve.w + vx], 0, "retouch '_' clears emit value");
   assert.equal(ve.emit[vy * ve.w + (vx - 1)], 0, "retouch with non-emitting key leaves emit 0");
+
+  // 6. j.frustum(a, b, r0, r1, paint) builds a flat-ended tapered piece with normalized h along a..b
+  const pFr = loadSource(`${PAL}
+rig3d("fr", {
+  w: 32, h: 40, pivot: [16, 38], headings: ["s"], ink: "k",
+  parts: (j) => ({
+    body: j.frustum(j.pelvis, j.chest, 2.5, 4.5, (h) => (h > 0.65 ? "r" : "g")),
+    leg: j.frustum(j.legs[0].hip, j.legs[0].ankle, 1.5, 2.2, "w"),
+  }),
+  moves: { a: { frames: 1, pose: () => ({}) } }
+})`, "fr.px.js");
+  const frIm = pFr.image("fr_a_s");
+  assert.ok([...frIm.data].filter((c) => c === pFr.pal.resolve("r")).length > 5, "j.frustum paint receives h near top end");
+  assert.ok([...frIm.data].filter((c) => c === pFr.pal.resolve("g")).length > 5, "j.frustum paint receives h near bottom end");
+  assert.ok([...frIm.data].filter((c) => c === pFr.pal.resolve("w")).length > 5, "j.frustum renders solid limb/greave");
 });

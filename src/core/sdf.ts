@@ -21,6 +21,7 @@ type Node =
   | { op: "sphere"; r: Num }
   | { op: "box"; size: Vec; round: Num }
   | { op: "capsule"; a: Vec; b: Vec; r: Num; r2?: Num }
+  | { op: "frustum"; a: Vec; b: Vec; r0: Num; r1: Num }
   | { op: "cylinder"; r: Num; h: Num }
   | { op: "cone"; r: Num; h: Num; top: Num }
   | { op: "torus"; R: Num; r: Num }
@@ -468,6 +469,8 @@ export const sdf = {
   box: (size: Vec | Num, o: { round?: Num } = {}) => new Sdf({ op: "box", size: typeof size === "object" || typeof size === "function" ? size as Vec : [size, size, size], round: o?.round ?? 0 }),
   /** A rod from a to b ([x, y, z]), radius r, tapering to r2 at b (a limb, a trunk). */
   capsule: (a: Vec, b: Vec, r: Num, r2?: Num) => new Sdf({ op: "capsule", a, b, r, r2 }),
+  /** A flat-ended tapered cone/cylinder from a to b ([x, y, z]), radius r0 at a and r1 at b (greaves, gauntlets, cuffs, bells). */
+  frustum: (a: Vec, b: Vec, r0: Num, r1: Num = r0) => new Sdf({ op: "frustum", a, b, r0, r1 }),
   /** Upright, standing on the origin: radius r, h m tall. */
   cylinder: (r: Num, h: Num) => new Sdf({ op: "cylinder", r, h }),
   /** Upright, standing on the origin: radius r at the foot, h m tall, `top` its radius at the top (0, a point). */
@@ -476,6 +479,28 @@ export const sdf = {
   torus: (R: Num, r: Num) => new Sdf({ op: "torus", R, r }),
   /** Everything below a plane: its normal n (default up) and h m along it (sdf.plane() is the ground, z = 0). Endless: intersect it with something. */
   plane: (n: Vec = [0, 0, 1], h: Num = 0) => new Sdf({ op: "plane", n, h }),
+  /** Half-space passing through `point` with outward normal `normal` (keeps `dot(p - point, unit(normal)) <= 0`, cuts away the `+normal` side). */
+  planeAt: (point: Vec, normal: Vec = [0, 0, 1]) => {
+    const isStatic = Array.isArray(point) && point.every((v) => typeof v === "number")
+      && Array.isArray(normal) && normal.every((v) => typeof v === "number");
+    if (isStatic) {
+      const p = point as readonly number[], n = normal as readonly number[];
+      if (p.length !== 3 || n.length !== 3 || !p.every(Number.isFinite) || !n.every(Number.isFinite))
+        throw new PxError("sdf: planeAt(point, normal): needs [x, y, z] point and normal");
+      const l = Math.hypot(n[0], n[1], n[2]);
+      if (!(l > 0)) throw new PxError("sdf: planeAt(point, normal): normal can't be [0, 0, 0]");
+      return new Sdf({ op: "plane", n: [n[0] / l, n[1] / l, n[2] / l], h: (p[0] * n[0] + p[1] * n[1] + p[2] * n[2]) / l });
+    }
+    return new Sdf({
+      op: "plane",
+      n: normal,
+      h: (c: Clock) => {
+        const p = vec(point, c, "planeAt's point"), v = vec(normal, c, "planeAt's normal"), l = Math.hypot(v[0], v[1], v[2]);
+        if (!(l > 0)) throw new PxError("sdf: planeAt(point, normal): normal can't be [0, 0, 0]");
+        return (p[0] * v[0] + p[1] * v[1] + p[2] * v[2]) / l;
+      },
+    });
+  },
   /** Solid of revolution round the Z axis from `[radius, z]` profile points (automatically capped to axis unless closed loop or `{ closed: true }`). */
   lathe: (pts: readonly (readonly [Num, Num])[], o: { closed?: boolean } = {}) => {
     if (!Array.isArray(pts) || pts.length < 2) throw new PxError("sdf.lathe([[r, z], ...], { closed? }): needs at least 2 [radius, z] profile points");
@@ -725,6 +750,18 @@ export function boundsOf(f: Sdf, clock: Clock = STILL): [V3, V3] {
         const a = vec(n.a, clock, "capsule's a"), b = vec(n.b, clock, "capsule's b"), r1 = pos(num(n.r, clock, "capsule's r"), "capsule's r"), r2 = n.r2 === undefined ? r1 : Math.max(0, num(n.r2, clock, "capsule's r2")), R = Math.max(r1, r2);
         return [[Math.min(a[0], b[0]) - R, Math.min(a[1], b[1]) - R, Math.min(a[2], b[2]) - R], [Math.max(a[0], b[0]) + R, Math.max(a[1], b[1]) + R, Math.max(a[2], b[2]) + R]];
       }
+      case "frustum": {
+        const a = vec(n.a, clock, "frustum's a"), b = vec(n.b, clock, "frustum's b"), r0 = num(n.r0, clock, "frustum's r0"), r1 = num(n.r1, clock, "frustum's r1");
+        if (r0 < 0 || r1 < 0 || !(Math.max(r0, r1) > 0)) throw new PxError(`sdf: frustum(a, b, r0, r1): radii must be >= 0 with at least one > 0, got ${r0}, ${r1}`);
+        const bax = b[0] - a[0], bay = b[1] - a[1], baz = b[2] - a[2], H = Math.hypot(bax, bay, baz);
+        if (!(H > 1e-9)) throw new PxError("sdf: frustum(a, b, r0, r1): a and b must be distinct points");
+        const ux = bax / H, uy = bay / H, uz = baz / H;
+        const sx = Math.sqrt(Math.max(0, 1 - ux * ux)), sy = Math.sqrt(Math.max(0, 1 - uy * uy)), sz = Math.sqrt(Math.max(0, 1 - uz * uz));
+        return [
+          [Math.min(a[0] - r0 * sx, b[0] - r1 * sx), Math.min(a[1] - r0 * sy, b[1] - r1 * sy), Math.min(a[2] - r0 * sz, b[2] - r1 * sz)],
+          [Math.max(a[0] + r0 * sx, b[0] + r1 * sx), Math.max(a[1] + r0 * sy, b[1] + r1 * sy), Math.max(a[2] + r0 * sz, b[2] + r1 * sz)],
+        ];
+      }
       case "cylinder": { const r = pos(num(n.r, clock, "cylinder's r"), "cylinder's r"), h = pos(num(n.h, clock, "cylinder's h"), "cylinder's h"); return shift([-r, -r, 0], [r, r, h]); }
       case "cone": { const r1 = pos(num(n.r, clock, "cone's r"), "cone's r"), H = pos(num(n.h, clock, "cone's h"), "cone's h"), r2 = Math.max(0, num(n.top, clock, "cone's top")), R = Math.max(r1, r2); return shift([-R, -R, 0], [R, R, H]); }
       case "torus": { const R = pos(num(n.R, clock, "torus's R"), "torus's R"), r = pos(num(n.r, clock, "torus's r"), "torus's r"); return shift([-R - r, -R - r, -r], [R + r, R + r, r]); }
@@ -911,6 +948,33 @@ function compiled(f: Sdf, clock: Clock): Compiled {
           },
           lo: [Math.min(a[0], b[0]) - R, Math.min(a[1], b[1]) - R, Math.min(a[2], b[2]) - R], hi: [Math.max(a[0], b[0]) + R, Math.max(a[1], b[1]) + R, Math.max(a[2], b[2]) + R],
           lip: Math.hypot(1, (r1 - r2) / Math.sqrt(bb)),
+        };
+      }
+      case "frustum": {
+        const a = vec(n.a, clock, "frustum's a"), b = vec(n.b, clock, "frustum's b"), r0 = num(n.r0, clock, "frustum's r0"), r1 = num(n.r1, clock, "frustum's r1");
+        if (r0 < 0 || r1 < 0 || !(Math.max(r0, r1) > 0)) throw new PxError(`sdf: frustum(a, b, r0, r1): radii must be >= 0 with at least one > 0, got ${r0}, ${r1}`);
+        const bax = b[0] - a[0], bay = b[1] - a[1], baz = b[2] - a[2], H = Math.hypot(bax, bay, baz);
+        if (!(H > 1e-9)) throw new PxError("sdf: frustum(a, b, r0, r1): a and b must be distinct points");
+        const ux = bax / H, uy = bay / H, uz = baz / H, h = H / 2;
+        const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, mz = (a[2] + b[2]) / 2;
+        const k2x = r1 - r0, k2y = H, kk = k2x * k2x + k2y * k2y;
+        const sx = Math.sqrt(Math.max(0, 1 - ux * ux)), sy = Math.sqrt(Math.max(0, 1 - uy * uy)), sz = Math.sqrt(Math.max(0, 1 - uz * uz));
+        return {
+          m: NONE,
+          lo: [Math.min(a[0] - r0 * sx, b[0] - r1 * sx), Math.min(a[1] - r0 * sy, b[1] - r1 * sy), Math.min(a[2] - r0 * sz, b[2] - r1 * sz)],
+          hi: [Math.max(a[0] + r0 * sx, b[0] + r1 * sx), Math.max(a[1] + r0 * sy, b[1] + r1 * sy), Math.max(a[2] + r0 * sz, b[2] + r1 * sz)],
+          lip: 1,
+          e: (c, x, y, z) => {
+            const UX = c.k(ux), UY = c.k(uy), UZ = c.k(uz), Hh = c.k(h), R0 = c.k(r0), R1 = c.k(r1), KX = c.k(k2x), KY = c.k(k2y);
+            const px = c.v(`${x} - ${c.k(mx)}`), py = c.v(`${y} - ${c.k(my)}`), pz = c.v(`${z} - ${c.k(mz)}`);
+            const qy = c.v(`${px} * ${UX} + ${py} * ${UY} + ${pz} * ${UZ}`);
+            const rx = c.v(`${px} - ${qy} * ${UX}`), ry = c.v(`${py} - ${qy} * ${UY}`), rz = c.v(`${pz} - ${qy} * ${UZ}`);
+            const qx = c.v(`Math.sqrt(${rx} * ${rx} + ${ry} * ${ry} + ${rz} * ${rz})`);
+            const cax = c.v(`${qx} - Math.min(${qx}, ${qy} < 0 ? ${R0} : ${R1})`), cay = c.v(`Math.abs(${qy}) - ${Hh}`);
+            const t = c.v(`Math.max(0, Math.min(1, ((${R1} - ${qx}) * ${KX} + (${Hh} - ${qy}) * ${KY}) / ${c.k(kk)}))`);
+            const cbx = c.v(`${qx} - ${R1} + ${KX} * ${t}`), cby = c.v(`${qy} - ${Hh} + ${KY} * ${t}`);
+            return c.v(`(${cbx} < 0 && ${cay} < 0 ? -1 : 1) * Math.sqrt(Math.min(${cax} * ${cax} + ${cay} * ${cay}, ${cbx} * ${cbx} + ${cby} * ${cby}))`);
+          },
         };
       }
       case "cylinder": {

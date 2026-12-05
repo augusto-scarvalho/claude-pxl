@@ -9,7 +9,7 @@ import { pack } from "../src/core/color.ts";
 import { closeGaps, edgeFlaws, reduceEdges } from "../src/core/vision.ts";
 import { loadSource } from "../src/node/load.ts";
 import { main } from "../src/node/cli.ts";
-import { edgeLook } from "../src/node/check.ts";
+import { disconnectedIslands, edgeLook } from "../src/node/check.ts";
 import { decodePng } from "../src/node/png.ts";
 import { whenChanged } from "./passed.ts";
 
@@ -163,4 +163,32 @@ test("shot's loose pixels: a figure with a few tips (8 on 104 px of edge, a staf
   const words = edgeLook([im], undefined, "fig");
   assert.doesNotMatch(words, /loose/);
   assert.match(words, /\b8 tips \(at/);
+});
+
+test("disconnectedIslands & check --edges: flags detached floating limbs/talons while ignoring connected figures and figureImg projectiles", async () => {
+  // 1. Connected 6x6 body + detached 2x2 talon island vs connected figureImg
+  const im = new Img(16, 16);
+  for (let y = 2; y < 8; y++) for (let x = 2; x < 8; x++) im.set(x, y, K);
+  assert.deepEqual(disconnectedIslands([im])[0].areas, [], "connected body has 0 detached islands");
+  for (let y = 11; y < 13; y++) for (let x = 4; x < 6; x++) im.set(x, y, K);
+  const res = disconnectedIslands([im])[0];
+  assert.deepEqual(res.areas, [[4, 4, 11, 2, 2]], "detached 2x2 talon flagged");
+  // When figureImg is present and connected (e.g., rig3d figure with a detached flying projectile), no false positive
+  const bodyOnly = new Img(16, 16);
+  for (let y = 2; y < 8; y++) for (let x = 2; x < 8; x++) bodyOnly.set(x, y, K);
+  im.figureImg = bodyOnly;
+  assert.deepEqual(disconnectedIslands([im])[0].areas, [], "figureImg prevents false positives on detached projectiles/VFX");
+
+  // 2. CLI check --edges prints LOOK: islands on a detached frame
+  const dir = mkdtempSync(join(tmpdir(), "pxl-isl-")), file = join(dir, "a.px.js");
+  writeFileSync(file, `pal({ k: "#1b1630" })
+anim("bird", { w: 16, h: 16, frames: 2, fps: 4 }, (c) => {
+  c.rect(4, 2, 6, 6, "k")
+  if (c.frame) c.rect(6, 11, 2, 2, "k")
+})
+`);
+  const log = console.log, lines: string[] = [];
+  console.log = (s: string) => lines.push(s);
+  try { await main(["check", file, "--edges"]); } finally { console.log = log; }
+  assert.match(lines.join("\n"), /bird › LOOK: islands: 1 detached island on frame 1 \(largest 4 px at 6,11 2x2, frame 1\)/);
 });

@@ -7,6 +7,7 @@ import { join, sep } from "node:path";
 import { loadProject } from "../src/node/load.ts";
 import { writeOutputs } from "../src/node/output.ts";
 import { kept } from "../src/core/surface.ts";
+import { jointsOf, poseFlaws } from "../src/core/rig3d.ts";
 import type { Project } from "../src/core/project.ts";
 import { root, whenChanged } from "./passed.ts";
 
@@ -341,4 +342,47 @@ test("arachnid and centaur bodies cannot ride mounts (mounts.mounted and mounts.
       /cannot ride a mount/i,
     );
   }
+});
+
+test("kit invariants: every catalog default color valid, every supported head+hat keeps eyes visible in s/sw, color errors name their table, and shoot/slash have zero elbow warnings", () => {
+  // 1. Every catalog default color & every supported (head, hat) eye-visibility guard (including automaton visor optics ☆✦✧)
+  const p = loadArt(INC + `
+    const { PIECES, swapOf } = kit._internal
+    for (const [cat, map] of [["PIECES", PIECES], ["HATS", kit.HATS], ["THINGS", kit.THINGS], ["EARS", kit.EARS], ["HORNS", kit.HORNS]]) {
+      for (const [k, obj] of Object.entries(map)) {
+        if (!obj || typeof obj !== "object") continue
+        swapOf({}, [obj])
+      }
+    }
+    for (const [hk, H] of Object.entries(kit.HEADS)) {
+      for (const [pk, P] of Object.entries(kit.HATS)) {
+        const fn = P[hk] ?? (hk === "skull" ? P.human : hk === "panda" ? P.bear : H.mech ? P.automaton : undefined)
+        if (!fn) continue
+        kit.character("hh_" + hk + "_" + pk, { body: "medium", head: hk, headwear: pk, hair: "none", moves: ["stand"], dirs: ["s"] })
+      }
+    }
+    // Verify shoot and slash across all biped bodies have 0 elbow pose flaws
+    const BIPED = Object.keys(kit.BODIES).filter((b) => !kit.BODIES[b].arachnid && !kit.BODIES[b].centaur)
+    for (const b of BIPED) {
+      kit.character("eb_" + b, { body: b, outfit: "bare", hair: "none", off: "bow", moves: ["shoot"], dirs: ["s"] })
+      kit.character("ea_" + b, { body: b, outfit: "bare", hair: "none", held: "axe", moves: ["slash"], dirs: ["s"] })
+    }
+  `, "kit-invariants.px.js");
+  // Check color-table error message names the table (e.g. HAT_RAMPS for belt)
+  assert.throws(
+    () => loadArt(INC + `kit.character("bad_col", { belt: "belt", colors: { belt: "bronze" }, dirs: ["s"] })`, "kit-badcol.px.js"),
+    /no belt color 'bronze' in HAT_RAMPS/,
+  );
+  // Check poseFlaws for shoot and slash across all biped figures
+  const elbowBad: string[] = [];
+  for (const r of p.figures.values()) {
+    for (const [m, mv] of Object.entries(r.moves)) {
+      if (m !== "shoot" && m !== "slash") continue;
+      for (let f = 0; f < mv.frames; f++) {
+        const fl = poseFlaws(r.body, jointsOf(r.body, mv.pose(f, 180), 180));
+        if (fl.elbow > 0.5) elbowBad.push(`${m}@f${f}=${fl.elbow.toFixed(2)}`);
+      }
+    }
+  }
+  assert.deepEqual(elbowBad, [], `unexpected elbow warnings: ${elbowBad.join(", ")}`);
 });

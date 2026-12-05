@@ -518,3 +518,59 @@ turnaround("pf", tall, { headings: ["s", "w"], ppm: 14, view: { kind: "side", pi
   const pfs = p.image("pf_s"), pfsB = pfs.bounds()!;
   assert.ok(pfs.pivot && Math.abs(pfs.pivot[1] - (pfsB.y + pfsB.h)) <= 1, `pivot: "front" lands on lowest drawn row (${pfs.pivot?.[1]} vs ${pfsB.y + pfsB.h})`);
 });
+
+test("sdf: frustum(a, b, r0, r1) exact flat-ended tapered cone & planeAt(point, normal)", () => {
+  const D = (f: ReturnType<typeof sdf.sphere>, p: [number, number, number]) => compile(f).d(p[0], p[1], p[2]);
+  // 1. Vertical frustum [0,0,0]..[0,0,2] with r0=1, r1=0.5
+  const fr = sdf.frustum([0, 0, 0], [0, 0, 2], 1, 0.5);
+  const cFr = compile(fr);
+  assert.equal(cFr.pure, true, "frustum compiles pure");
+  assert.equal(cFr.lip, 1, "frustum is exact Euclidean SDF (lip=1)");
+  near(D(fr, [0, 0, 0]), 0, 1e-9, "bottom cap center");
+  near(D(fr, [0, 0, 2]), 0, 1e-9, "top cap center");
+  near(D(fr, [0, 0, 3]), 1, 1e-9, "1 above top cap");
+  near(D(fr, [0, 0, -1]), 1, 1e-9, "1 below bottom cap");
+  near(D(fr, [0.75, 0, 1]), 0, 1e-9, "midpoint on sloped wall");
+  near(D(fr, [2, 0, 0]), 1, 1e-9, "1 outside bottom rim");
+  assert.ok(D(fr, [0, 0, 1]) < -0.7, "deep inside frustum");
+  const [blo, bhi] = fr.bounds();
+  near(blo[0], -1, 1e-9); near(bhi[0], 1, 1e-9); near(blo[2], 0, 1e-9); near(bhi[2], 2, 1e-9);
+  assert.deepEqual([blo, bhi], [cFr.lo, cFr.hi], "boundsOf matches compile bounds");
+
+  // Tilted frustum along +X with flat caps (check exact tight X bounds & flat end)
+  const tilt = sdf.frustum([1, 0, 0], [3, 0, 0], 0.4, 0.8);
+  const [tlo, thi] = tilt.bounds();
+  near(tlo[0], 1, 1e-9); near(thi[0], 3, 1e-9); near(thi[1], 0.8, 1e-9); near(thi[2], 0.8, 1e-9);
+  near(D(tilt, [3.5, 0, 0]), 0.5, 1e-9, "flat end cap perpendicular to axis");
+  // Single-radius shorthand (flat-ended cylinder from a to b)
+  const cyl = sdf.frustum([0, 0, 0], [0, 2, 0], 0.5);
+  near(D(cyl, [0.5, 1, 0]), 0, 1e-9, "single-radius frustum wall");
+  near(D(cyl, [0, 2, 0]), 0, 1e-9, "single-radius frustum end cap");
+  assert.throws(() => compile(sdf.frustum([0, 0, 0], [0, 0, 0], 1, 1)), /distinct points/);
+  assert.throws(() => compile(sdf.frustum([0, 0, 0], [0, 0, 1], 0, 0)), /at least one > 0/);
+
+  // 2. planeAt(point, normal): passes through point, keeps dot(p - point, unit(normal)) <= 0
+  const pl = sdf.planeAt([0, 0, 2], [0, 0, 5]);
+  near(D(pl, [10, -5, 2]), 0, 1e-9, "on plane");
+  near(D(pl, [0, 0, 1]), -1, 1e-9, "below plane (kept)");
+  near(D(pl, [0, 0, 3]), 1, 1e-9, "above plane (clipped)");
+  const diag = sdf.planeAt([1, 1, 0], [1, 1, 0]);
+  near(D(diag, [1, 1, 0]), 0, 1e-9, "on diagonal plane");
+  near(D(diag, [2, 2, 0]), Math.SQRT2, 1e-9, "outside diagonal plane");
+  near(D(diag, [0, 0, 0]), -Math.SQRT2, 1e-9, "inside diagonal plane");
+  // Works with polytopeBounds inside sdf.intersect!
+  const wedge = sdf.intersect(
+    sdf.planeAt([0, 0, 0], [0, 0, -1]),
+    sdf.planeAt([0, 0, 1], [1, 0, 1]),
+    sdf.planeAt([0, 0, 1], [-1, 0, 1]),
+    sdf.planeAt([0, 0, 1], [0, 1, 1]),
+    sdf.planeAt([0, 0, 1], [0, -1, 1]),
+  );
+  const [wlo, whi] = wedge.bounds();
+  assert.ok(wlo.every(Number.isFinite) && whi.every(Number.isFinite), "planeAt participates in polytopeBounds");
+  near(wlo[2], 0, 1e-6); near(whi[2], 1, 1e-6);
+  // Clock-driven planeAt
+  const animPl = sdf.planeAt((c) => [0, 0, c.frame], [0, 0, 1]);
+  near(compile(animPl, { t: 0, phase: 0, frame: 3, frames: 4 }).d(0, 0, 3), 0, 1e-9, "clock-driven planeAt");
+  assert.throws(() => sdf.planeAt([0, 0, 0], [0, 0, 0]), /normal can't be/);
+});

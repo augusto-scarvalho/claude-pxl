@@ -135,8 +135,9 @@ export interface Joints {
   rod?(a: V3, b: V3, paint: unknown, opts?: { behind?: boolean; over?: boolean }): void;
   /** in a draw hook: a 3D motion smear along a path of tip points `V3[]` or `[root, tip][]` segments, depth-tested against the figure (`{ behind: true }` only behind, `{ over: true }` unconditionally in front) */
   smear?(path: (V3 | [V3, V3])[], width: number | ((t: number) => number), paint: unknown, opts?: { behind?: boolean; over?: boolean }): void;
-  /** a limb along a bone, a ball turned with the body: pieces for parts() */
+  /** a limb along a bone, a flat-ended frustum (greave/gauntlet/cuff), a ball turned with the body: pieces for parts() */
   limb(a: V3, b: V3, r0: number, r1?: number, paint?: unknown): Piece;
+  frustum(a: V3, b: V3, r0: number, r1?: number, paint?: unknown): Piece;
   ball(c: V3, r: number | number[], paint?: unknown): Piece;
   /** a surface swept round an upright through `base` from z0 up to z1 (a tunic, a cloak), see SweepOpts */
   sweep(base: V3, z0: number, z1: number, radius: (h: number, a: number) => number, o?: SweepOpts): Piece;
@@ -246,6 +247,12 @@ export function jointsOf(B: Body, p: Pose, heading: number): Joints {
       if (!(r0 > 0) || !(r1 >= 0)) throw new PxError(`limb(a, b, r0, r1, paint): radii in px, above 0, got ${r0}, ${r1}`);
       const d = sub(b, a), dd = dot(d, d) || 1e-12;
       return { field: sdf.capsule(a, b, r0, r1), paint: paintOf(paint, "a limb"), at: (q) => { const t = Math.max(0, Math.min(1, dot(sub(q, a), d) / dd)), out = sub(q, add(a, mul(d, t))); return [t, round(out), out]; } };
+    },
+    frustum: (a, b, r0, r1 = r0, paint) => {
+      v3(a, "frustum(a, b, r0, r1, paint): a"); v3(b, "frustum: b");
+      if (!(r0 >= 0) || !(r1 >= 0) || !(Math.max(r0, r1) > 0)) throw new PxError(`frustum(a, b, r0, r1, paint): radii in px, >= 0 with at least one > 0, got ${r0}, ${r1}`);
+      const d = sub(b, a), dd = dot(d, d) || 1e-12;
+      return { field: sdf.frustum(a, b, r0, r1), paint: paintOf(paint, "a frustum"), at: (q) => { const t = Math.max(0, Math.min(1, dot(sub(q, a), d) / dd)), out = sub(q, add(a, mul(d, t))); return [t, round(out), out]; } };
     },
     ball: (c, rr, paint) => {
       v3(c, "ball(c, r, paint): c");
