@@ -1166,6 +1166,14 @@ export class Project implements BuildCtx {
           R = Math.ceil(Math.max(...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => Math.hypot(i & 1 ? hi[0] : lo[0], i & 2 ? hi[1] : lo[1]) * sp + Math.abs(i & 4 ? hi[2] : lo[2]) * cp), ...[lo[0], hi[0], lo[1], hi[1]].map(Math.abs))) + 2;
           // its materials: the look's, those it names that are ramps of keys ("JjhH"), what is given
           const look = (this.look3d?.mats ?? {}) as Record<string, unknown>, M = { ...look, ...Object.fromEntries(names.filter((m) => m && !(m in look)).map((m) => [m, m])), ...mats };
+          // palette keys declared with `emit > 0` in `mats` also emit when hand-painted via `retouch` (and non-emitting keys clear emit)
+          const emitKey = new Map<string, number>();
+          for (const v of Object.values(M)) {
+            if (isPlainObject(v) && typeof v.ramp === "string" && typeof v.emit === "number" && v.emit > 0) {
+              const e = Math.min(255, Math.round(v.emit * 255));
+              for (const ch of v.ramp) emitKey.set(ch, Math.max(emitKey.get(ch) ?? 0, e));
+            }
+          }
           const L = light ?? this.look3d?.light ?? [0, -0.6, 0.75], line = ink !== undefined ? { outline: false, rim: false, inner: ink } : { outline: true, inner: true };
           const bake = (d: string) => (c: Canvas) => {
             c.surface(model.rotate(-COMPASS.indexOf(d) * 22.5, "z"), { view: { kind: "side", pitch: pitch ?? 20 }, ppm: 1, at: [R + 0.5, R + 0.5], mats: M, light: L, ...line, shadows: false, ao: 0, ...sopts } as never);
@@ -1221,15 +1229,24 @@ export class Project implements BuildCtx {
             const touchedPx: [number, number][] = [];
             gridRows(g).forEach((row, y) => [...row].forEach((k, x) => {
               if (k === ".") return;
-              const px = R + x - a[0], py = R + y - a[1];
+              const px = R + x - a[0], py = R + y - a[1], ix = px + c.ox, iy = py + c.oy;
               if (partFilter) {
-                const ix = px + c.ox, iy = py + c.oy;
                 const pid = parts && ix >= 0 && iy >= 0 && ix < W && iy < Hh ? parts.ids[iy * W + ix] : -1;
                 const pname = pid >= 0 ? parts!.names[pid] : "";
                 if (!partFilter.some((f) => pname === f || pname.startsWith(f + "."))) return;
               }
-              if (k === "_") c.plot(px, py, TRANSPARENT);
-              else { c.px(px, py, k); if (before) touchedPx.push([px + c.ox, py + c.oy]); }
+              if (k === "_") {
+                c.plot(px, py, TRANSPARENT);
+                if (c.img.emit && ix >= 0 && iy >= 0 && ix < W && iy < Hh) c.img.emit[iy * W + ix] = 0;
+              } else {
+                c.px(px, py, k);
+                if (ix >= 0 && iy >= 0 && ix < W && iy < Hh) {
+                  const ev = emitKey.get(k);
+                  if (ev) (c.img.emit ??= new Uint8Array(W * Hh))[iy * W + ix] = ev;
+                  else if (c.img.emit) c.img.emit[iy * W + ix] = 0;
+                }
+                if (before) touchedPx.push([ix, iy]);
+              }
             }));
             // Detect outer silhouette outline pixels overwritten with a non-ink/non-jaw fill color (surfaced by `pxl check --edges` / `pxl shot`)
             if (before && inkCol !== null) {

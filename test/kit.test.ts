@@ -12,6 +12,7 @@ import { root, whenChanged } from "./passed.ts";
 
 const test = whenChanged("test/kit.test.ts", [
   "lib/characters/kit.px.js",
+  "lib/characters/mounts.px.js",
   "lib/characters/crew.px.js",
   "lib/characters/traveler.px.js",
   "lib/characters/dress.px.js",
@@ -19,6 +20,7 @@ const test = whenChanged("test/kit.test.ts", [
 ]);
 
 const KIT = join(root, "lib", "characters", "kit.px.js").split(sep).join("/");
+const MOUNTS = join(root, "lib", "characters", "mounts.px.js").split(sep).join("/");
 const INC = `include("${KIT}", { as: "kit", palette: true })\n`;
 const loadArt = (src: string, name: string): Project => {
   const dir = mkdtempSync(join(tmpdir(), "pxl-kit-src-")), file = join(dir, name);
@@ -52,8 +54,33 @@ test("kit race parts, rules, digitigrade legs, interior line mode, and visor/gem
     const okPanda = kit.check({ body: "large", head: "panda", mane: "bear", tail: "bear", hands: "bear", headwear: "circlet", outfit: "mage", feet: "paws" })
     const errHoofGreaves = kit.check({ feet: "hooves", shins: "greaves" })
     const errPawGreaves = kit.check({ feet: "paws", shins: "greaves" })
-    if (!errCrown || okCrown || !errHorns || okHorns || okSkullHood || okSkullHelm || okJackalope || okReptileFurs || okMinotaur || okWerewolf || okBear || okBearStraw || okBearHood || okBearFurs || !errBearFursMane || !errBearGreathelm || okPanda || !errHoofGreaves || !errPawGreaves) {
-      throw new Error("rule check mismatch: " + JSON.stringify({ errCrown, okCrown, errHorns, okHorns, okSkullHood, okSkullHelm, okJackalope, okReptileFurs, okMinotaur, okWerewolf, okBear, okBearStraw, okBearHood, okBearFurs, errBearFursMane, errBearGreathelm, okPanda, errHoofGreaves, errPawGreaves }))
+    const okAutoCables = kit.check({ head: "automaton", hair: "cables", headwear: "circlet" })
+    const okAutoDome = kit.check({ body: "large", head: "auto_dome", outfit: "bare", back: "boiler" })
+    const okAutoBeak = kit.check({ body: "tall", head: "auto_beak", hair: "cables", digi: true, back: "halo" })
+    const okAutoAvian = kit.check({ body: "tall", head: "auto_avian", hair: "cables", digi: true, headwear: "circlet", torso: "surcoat", back: "halo" })
+    const okAutoVisor = kit.check({ head: "automaton", face: "auto_visor", headwear: "helmet", colors: { chassis: "patina", visor: "verdant" } })
+    const okAutoHood = kit.check({ head: "automaton", headwear: "hood", torso: "smock", apron: "apron", back: "boiler" })
+    const okAutoMask = kit.check({ body: "tall", head: "auto_mask", face: "auto_serene", headwear: "reliquary", back: "halo" })
+    const okAutoTriface = kit.check({ body: "arachnid", head: "auto_triface", headwear: "reliquary", torso: "surcoat", held: "scales", off: "quill" })
+    const okAutoCook = kit.check({ body: "stout", head: "auto_boiler", headwear: "toque", torso: "oven", cloak: "neckerchief", back: "smokestack", held: "ladle", off: "pot" })
+    const okAutoCarto = kit.check({ body: "tall", head: "automaton", hair: "cables", headwear: "hooddown", torso: "scholar", over: "baldric", belt: "belt", hip: "pouch", back: "scrollcase", held: "map" })
+    const okAutoVeteran = kit.check({ body: "tall", head: "auto_veteran", hair: "shortcables", torso: "cuirass", shoulders: "spiked", cloak: "mantle", belt: "tasset", apron: "loincloth", off: "broadsword" })
+    const okAutoPostmyth = kit.check({ body: "large", head: "auto_dome", shoulders: "overgrown", apron: "loincloth", cloak: "scarf", back: "exhaust" })
+    const okAutoGardener = kit.check({ body: "centaur", head: "auto_botanical", headwear: "veil", apron: "caparison", back: "cistern", off: "wateringcan" })
+    const okAutoPriestess = kit.check({ body: "slender", digi: true, head: "auto_avian", hair: "vinetresses", headwear: "wreath", torso: "sanctuary", belt: "censerbelt", back: "halo", held: "lily", moves: ["walk", "cast", "conjure"] })
+    const okAutoAvianPointed = kit.check({ body: "slender", digi: true, head: "auto_avian", hair: "vinetresses", headwear: "pointed", outfit: "mage", held: "magestaff" })
+    const okAutoAvianKettle = kit.check({ body: "slender", digi: true, head: "auto_avian", hair: "vinetresses", headwear: "kettle", outfit: "manatarms", held: "spear", off: "roundshield" })
+    const okAutoAntennaeHood = kit.check({ body: "tall", head: "auto_beak", horns: "antennae", headwear: "hood" })
+    const errAutoHumanHair = kit.check({ head: "automaton", hair: "loose" })
+    const errAutoHaloHooddown = kit.check({ head: "auto_beak", headwear: "hooddown", back: "halo" })
+    const errAutoBoilerHooddown = kit.check({ head: "auto_dome", headwear: "hooddown", back: "boiler" })
+    const errArachnidTrousers = kit.check({ body: "arachnid", legs: "trousers" })
+    const errArachnidBoots = kit.check({ body: "arachnid", feet: "boots" })
+    const errCentaurTrousers = kit.check({ body: "centaur", legs: "trousers" })
+    const errCentaurBoots = kit.check({ body: "centaur", feet: "boots" })
+    const noMountFlag = kit.BODIES.arachnid.noMount === true && kit.BODIES.centaur.noMount === true
+    if (!errCrown || okCrown || !errHorns || okHorns || okSkullHood || okSkullHelm || okJackalope || okReptileFurs || okMinotaur || okWerewolf || okBear || okBearStraw || okBearHood || okBearFurs || !errBearFursMane || !errBearGreathelm || okPanda || !errHoofGreaves || !errPawGreaves || okAutoCables || okAutoDome || okAutoBeak || okAutoAvian || okAutoVisor || okAutoHood || okAutoMask || okAutoTriface || okAutoCook || okAutoCarto || okAutoVeteran || okAutoPostmyth || okAutoGardener || okAutoPriestess || okAutoAvianPointed || okAutoAvianKettle || okAutoAntennaeHood || !errAutoHumanHair || !errAutoHaloHooddown || !errAutoBoilerHooddown || !errArachnidTrousers || !errArachnidBoots || !errCentaurTrousers || !errCentaurBoots || !noMountFlag) {
+      throw new Error("rule check mismatch: " + JSON.stringify({ errCrown, okCrown, errHorns, okHorns, okSkullHood, okSkullHelm, okJackalope, okReptileFurs, okMinotaur, okWerewolf, okBear, okBearStraw, okBearHood, okBearFurs, errBearFursMane, errBearGreathelm, okPanda, errHoofGreaves, errPawGreaves, okAutoCables, okAutoDome, okAutoBeak, okAutoAvian, okAutoVisor, okAutoHood, okAutoMask, okAutoTriface, okAutoCook, okAutoCarto, okAutoVeteran, okAutoPostmyth, okAutoGardener, okAutoPriestess, okAutoAvianPointed, okAutoAvianKettle, okAutoAntennaeHood, errAutoHumanHair, errAutoHaloHooddown, errAutoBoilerHooddown, errArachnidTrousers, errArachnidBoots, errCentaurTrousers, errCentaurBoots, noMountFlag }))
     }
     kit.character("elf", { ears: "pointed", hair: "loose", outfit: "ranger", dirs: ["sw"] })
     kit.character("catkin", { ears: "cat", tail: "cat", digi: true, outfit: "rogue", colors: { hair: "ginger", skin: "fair" }, dirs: ["sw"] })
@@ -75,16 +102,39 @@ test("kit race parts, rules, digitigrade legs, interior line mode, and visor/gem
     kit.character("skel_pure", { head: "skull", outfit: "bare", held: "sword", off: "roundshield", dirs: ["sw"] })
     kit.character("skel_helm", { head: "skull", face: "skullglow", headwear: "helmet", outfit: "bare", torso: "harness", over: "breastplate2", shoulders: "pauldrons2", belt: "belt", feet: "boots", colors: { eyes: "amber" }, dirs: ["sw"] })
     kit.character("bot", { head: "automaton", outfit: "knight", colors: { chassis: "gilt", visor: "ember" }, dirs: ["sw"] })
+    kit.character("bot_dome", { body: "large", head: "auto_dome", outfit: "bare", back: "boiler", colors: { chassis: "porcelain", visor: "ember" }, dirs: ["s", "sw"] })
+    kit.character("bot_beak", { body: "tall", head: "auto_beak", hair: "cables", digi: true, headwear: "circlet", outfit: "bare", torso: "robe", back: "halo", colors: { chassis: "gilt", visor: "ember", torso: "olive", band: "green" }, dirs: ["sw"] })
+    kit.character("bot_visor", { head: "automaton", face: "auto_visor", headwear: "helmet", outfit: "knight", colors: { chassis: "patina", visor: "verdant" }, dirs: ["sw"] })
+    kit.character("bot_hood", { head: "automaton", headwear: "hood", outfit: "bare", torso: "smock", apron: "apron", colors: { chassis: "porcelain", visor: "azure", hat: "linen", apron: "olive" }, dirs: ["sw"] })
+    kit.character("bot_mask", { body: "tall", head: "auto_mask", face: "auto_serene", headwear: "reliquary", outfit: "bare", torso: "robe", back: "halo", colors: { chassis: "gilt", helm: "gilt", band: "red", torso: "red", fit: "gilt", gem: "ember" }, dirs: ["sw"] })
+    kit.character("bot_moth", { body: "tall", head: "auto_beak", horns: "antennae", headwear: "hood", outfit: "bare", torso: "surcoat", back: "mothwings", colors: { chassis: "gilt", visor: "ember", horns: "ivory", hat: "plum", torso: "plum", trim: "linen", metal: "gold", wings: "linen", fit: "iron" }, dirs: ["sw"] })
+    kit.character("bot_cook", { body: "stout", head: "auto_boiler", headwear: "toque", outfit: "bare", torso: "oven", cloak: "neckerchief", back: "smokestack", held: "ladle", off: "pot", colors: { chassis: "bronze", visor: "ember", hat: "white", band: "mustard", torso: "porcelain", cloak: "red", fit: "bronze" }, dirs: ["sw"] })
+    kit.character("bot_carto", { body: "tall", head: "automaton", hair: "cables", headwear: "hooddown", outfit: "bare", torso: "scholar", over: "baldric", belt: "belt", hip: "pouch", back: "scrollcase", held: "map", colors: { chassis: "bronze", visor: "ember", torso: "sage", trim: "linen", over: "brown", belt: "brown", pack: "canvas", gear: "brown" }, dirs: ["sw"] })
+    kit.character("bot_veteran", { body: "tall", head: "auto_veteran", hair: "shortcables", outfit: "bare", torso: "cuirass", shoulders: "spiked", cloak: "mantle", belt: "tasset", apron: "loincloth", off: "broadsword", colors: { chassis: "bronze", visor: "ivory", plate: "bronze", shoulders: "bronze", cloak: "red", apron: "linen", device: "linen" }, dirs: ["sw"] })
+    kit.character("bot_gardener", { body: "centaur", head: "auto_botanical", headwear: "veil", outfit: "bare", apron: "caparison", back: "cistern", off: "wateringcan", colors: { chassis: "porcelain", visor: "aqua", hat: "porcelain", band: "olive", apron: "olive", device: "porcelain", pack: "porcelain", fit: "bronze", gear: "lavender", gem: "aqua" }, dirs: ["sw"] })
+    kit.character("bot_priestess", { body: "slender", digi: true, head: "auto_avian", hair: "vinetresses", headwear: "wreath", outfit: "bare", torso: "sanctuary", belt: "censerbelt", back: "halo", held: "lily", colors: { chassis: "brass", visor: "ember", hat: "moss", band: "white", horns: "sage", torso: "green", trim: "porcelain", metal: "brass", fit: "brass", pack: "white", face: "moss", gem: "ivory" }, dirs: ["sw"], moves: ["stand", "walk", "cast"] })
     kit.character("mage", { outfit: "mage", held: "magestaff", dirs: ["sw"] })
     kit.character("inked", { outfit: "knight", line: "ink", dirs: ["sw"] })
     kit.character("darked", { outfit: "knight", line: "dark", dirs: ["sw"] })
   `, "kit-races.px.js");
 
-  for (const name of ["elf", "catkin", "harekin", "goblin", "tiefling", "jackalope", "lizard", "frog_cleric", "minotaur", "werewolf", "bearkin", "polar_bear", "apiary_bear", "cultist_bear", "panda_bear", "wolf_helm", "satyr", "skel_pure", "skel_helm", "bot", "mage", "inked", "darked"]) {
+  for (const name of ["elf", "catkin", "harekin", "goblin", "tiefling", "jackalope", "lizard", "frog_cleric", "minotaur", "werewolf", "bearkin", "polar_bear", "apiary_bear", "cultist_bear", "panda_bear", "wolf_helm", "satyr", "skel_pure", "skel_helm", "bot", "bot_dome", "bot_beak", "bot_visor", "bot_hood", "bot_mask", "bot_moth", "bot_cook", "bot_carto", "bot_veteran", "bot_gardener", "bot_priestess", "mage", "inked", "darked"]) {
     const img = p.image(`${name}_stand_sw`);
     assert.ok(img.w > 0 && img.h > 0 && img.bounds() !== null, `${name} should render non-empty pixels`);
   }
+  assert.ok(hasEmit(p.image("bot_gardener_stand_sw").emit), "centaur gardener optics and cistern gauge should emit light into _e.png");
+  assert.ok(hasEmit(p.image("bot_priestess_stand_sw").emit), "slender priestess optics and glowing lily/vials should emit light into _e.png");
+  assert.equal(p.frames("bot_priestess_walk_sw").length, 8, "slender digi priestess walk should have 8 frames");
+  assert.equal(p.frames("bot_priestess_cast_sw").length, 6, "slender priestess lily cast should have 6 frames");
   assert.ok(hasEmit(p.image("bot_stand_sw").emit), "automaton visor should emit light into _e.png");
+  assert.ok(hasEmit(p.image("bot_dome_stand_s").emit), "auto_dome lenses and bare furnace chest core should emit light into _e.png");
+  assert.ok(hasEmit(p.image("bot_beak_stand_sw").emit), "auto_beak lenses and astrolabe halo nodes should emit light into _e.png");
+  assert.ok(hasEmit(p.image("bot_visor_stand_sw").emit), "auto_visor should emit light into _e.png");
+  // verify bare automaton chest furnace core emits below head rows in front S view
+  const domeS = p.image("bot_dome_stand_s");
+  let emitTop = domeS.h, emitBot = -1;
+  for (let y = 0; y < domeS.h; y++) for (let x = 0; x < domeS.w; x++) if (domeS.emit![y * domeS.w + x] > 0) { if (y < emitTop) emitTop = y; if (y > emitBot) emitBot = y; }
+  assert.ok(emitBot - emitTop >= 8, `expected auto_dome bare chest furnace + head lenses to span >=8 rows of emission, got ${emitBot - emitTop}`);
   assert.ok(hasEmit(p.image("mage_stand_sw").emit), "magestaff gem should emit light into _e.png");
   assert.ok(!hasEmit(p.image("elf_stand_sw").emit), "plain ranger should not emit light");
   // line: "dark" vs line: "ink" should produce distinct interior line pixels
@@ -227,6 +277,18 @@ test("kit characters with cloaks, robes, wings and straps trace with zero non-pu
     kit.character("pure_mage", { outfit: "mage", back: "wings", headwear: "pointed", held: "magestaff", dirs: ["sw"], moves: ["stand"] })
     kit.character("pure_bear", { body: "large", head: "bear", mane: "bear", tail: "bear", hands: "bear", headwear: "hood", torso: "tunic", legs: "rolled", feet: "paws", belt: "belt", dirs: ["sw"], moves: ["stand"] })
     kit.character("pure_panda", { body: "large", head: "panda", mane: "bear", tail: "bear", hands: "bear", outfit: "mage", feet: "paws", dirs: ["sw"], moves: ["stand"] })
+    kit.character("pure_auto", { head: "automaton", hair: "cables", headwear: "hood", outfit: "bare", back: "boiler", dirs: ["sw"], moves: ["stand"] })
+    kit.character("pure_dome", { body: "large", head: "auto_dome", outfit: "bare", legs: "rolled", belt: "belt", cloak: "travel", back: "boiler", dirs: ["sw"], moves: ["stand"] })
+    kit.character("pure_beak", { body: "tall", head: "auto_beak", horns: "antennae", headwear: "hood", digi: true, outfit: "bare", torso: "surcoat", back: "mothwings", dirs: ["sw"], moves: ["stand"] })
+    kit.character("pure_avian", { body: "tall", head: "auto_avian", hair: "cables", headwear: "circlet", digi: true, outfit: "bare", torso: "surcoat", back: "halo", dirs: ["sw"], moves: ["stand"] })
+    kit.character("pure_mask", { body: "tall", head: "auto_mask", face: "auto_serene", headwear: "reliquary", outfit: "bare", torso: "robe", off: "lantern", dirs: ["sw"], moves: ["stand"] })
+    kit.character("pure_arachnid", { body: "arachnid", head: "auto_triface", headwear: "reliquary", outfit: "bare", torso: "surcoat", held: "scales", off: "quill", dirs: ["s", "sw", "w", "e"], moves: ["stand", "walk"] })
+    kit.character("pure_postmyth", { body: "large", head: "auto_dome", outfit: "bare", shoulders: "overgrown", apron: "loincloth", cloak: "scarf", back: "exhaust", dirs: ["sw"], moves: ["stand"] })
+    kit.character("pure_cook", { body: "stout", head: "auto_boiler", headwear: "toque", outfit: "bare", torso: "oven", cloak: "neckerchief", back: "smokestack", held: "ladle", off: "pot", dirs: ["sw"], moves: ["stand"] })
+    kit.character("pure_carto", { body: "tall", head: "automaton", hair: "cables", headwear: "hooddown", outfit: "bare", torso: "scholar", over: "baldric", belt: "belt", hip: "pouch", back: "scrollcase", held: "map", dirs: ["sw"], moves: ["stand"] })
+    kit.character("pure_veteran", { body: "tall", head: "auto_veteran", hair: "shortcables", outfit: "bare", torso: "cuirass", shoulders: "spiked", cloak: "mantle", belt: "tasset", apron: "loincloth", off: "broadsword", dirs: ["sw"], moves: ["stand"] })
+    kit.character("pure_gardener", { body: "centaur", head: "auto_botanical", headwear: "veil", outfit: "bare", apron: "caparison", back: "cistern", off: "wateringcan", dirs: ["sw"], moves: ["stand", "walk"] })
+    kit.character("pure_priestess", { body: "slender", digi: true, head: "auto_avian", hair: "vinetresses", headwear: "wreath", outfit: "bare", torso: "sanctuary", belt: "censerbelt", back: "halo", held: "lily", dirs: ["sw"], moves: ["stand", "walk"] })
   `, "kit-pure.px.js");
   const prevOn = kept.on, prevLeft = kept.left;
   const impure: string[] = [];
@@ -238,9 +300,45 @@ test("kit characters with cloaks, robes, wings and straps trace with zero non-pu
     p.image("pure_mage_stand_sw");
     p.image("pure_bear_stand_sw");
     p.image("pure_panda_stand_sw");
+    p.image("pure_auto_stand_sw");
+    p.image("pure_dome_stand_sw");
+    p.image("pure_beak_stand_sw");
+    p.image("pure_avian_stand_sw");
+    p.image("pure_mask_stand_sw");
+    p.image("pure_arachnid_stand_s");
+    p.image("pure_arachnid_stand_w");
+    p.image("pure_arachnid_stand_e");
+    p.image("pure_arachnid_walk_sw");
+    p.image("pure_postmyth_stand_sw");
+    p.image("pure_cook_stand_sw");
+    p.image("pure_carto_stand_sw");
+    p.image("pure_veteran_stand_sw");
+    p.image("pure_gardener_stand_sw");
+    p.image("pure_gardener_walk_sw");
+    p.image("pure_priestess_stand_sw");
+    p.image("pure_priestess_walk_sw");
   } finally {
     kept.on = prevOn;
     kept.left = prevLeft;
   }
   assert.deepEqual(impure, [], `expected 0 non-pure distance fields in kit, got: ${impure.join(", ")}`);
+});
+
+test("arachnid and centaur bodies cannot ride mounts (mounts.mounted and mounts.rider refuse noMount bodies)", () => {
+  for (const [b, head] of [["arachnid", "auto_triface"], ["centaur", "auto_botanical"]] as const) {
+    assert.throws(
+      () => loadArt(`
+        include("${MOUNTS}", { as: "mounts", palette: true })
+        mounts.mounted("bad_${b}", { body: "${b}", head: "${head}" }, { species: "horse", dirs: ["sw"] })
+      `, `${b}-nomount-1.px.js`),
+      /cannot ride a mount/i,
+    );
+    assert.throws(
+      () => loadArt(`
+        include("${MOUNTS}", { as: "mounts", palette: true })
+        mounts.rider("bad_${b}_rider", { body: "${b}", head: "${head}" }, { species: "horse", dirs: ["sw"] })
+      `, `${b}-nomount-2.px.js`),
+      /cannot ride a mount/i,
+    );
+  }
 });

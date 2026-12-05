@@ -709,4 +709,20 @@ views("v_none", h, { ink: "k", anchor: [2, 2], retouch: false })`, "t.px.js");
   assert.equal(rPart, rNone, "retouch { on: 'skin' } leaves 'hat' part pixels untouched");
   assert.ok(wPart > 0, "retouch { on: 'skin' } paints onto 'skin' part pixels");
   assert.equal([...imNone.data].filter((c) => c === pViews.pal.resolve("w")).length, 0, "retouch: false applies no retouch");
+
+  // 4. Pose.shift translates pelvis, chest and head horizontally along the heading frame and rejects invalid inputs
+  const B = bodyOf({ h: 34, heads: 3 }), baseJ = jointsOf(B, {}, 180), shiftedJ = jointsOf(B, { shift: [2, -1] }, 180);
+  const dx = 2 * baseJ.f[0] - 1 * baseJ.r[0], dy = 2 * baseJ.f[1] - 1 * baseJ.r[1];
+  for (const k of ["pelvis", "chest", "head"] as const) {
+    assert.ok(Math.abs(shiftedJ[k][0] - (baseJ[k][0] + dx)) < 1e-9 && Math.abs(shiftedJ[k][1] - (baseJ[k][1] + dy)) < 1e-9 && Math.abs(shiftedJ[k][2] - baseJ[k][2]) < 1e-9, `shift ${k}`);
+  }
+  assert.throws(() => jointsOf(B, { shift: [1] }, 180), /a pose's shift/);
+
+  // 5. views() retouch propagates emit for emitting palette keys and clears emit for non-emitting keys or '_'
+  const pEmit = loadSource(`${PAL}
+views("ve", sdf.sphere(3).mat("g"), { ink: "k", anchor: [1, 1], mats: { e: { ramp: "r", emit: 0.8 } }, retouch: { s: "r_\\nwg" } })`, "t.px.js");
+  const ve = pEmit.image("ve_s"), [vx, vy] = ve.pivot!.map(Math.floor);
+  assert.ok(ve.emit && ve.emit[(vy - 1) * ve.w + (vx - 1)] > 0, "retouch with emitting key writes emit value");
+  assert.equal(ve.emit[(vy - 1) * ve.w + vx], 0, "retouch '_' clears emit value");
+  assert.equal(ve.emit[vy * ve.w + (vx - 1)], 0, "retouch with non-emitting key leaves emit 0");
 });

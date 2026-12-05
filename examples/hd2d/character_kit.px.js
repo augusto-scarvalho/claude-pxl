@@ -36,8 +36,8 @@ scene("character_kit", { w: 4 * 4 * CW + 8, h: 3 * RH + 12, bg: "#7a7a80" },
 // other three their mirrors): each figure stamped in its cell's box, the rule that every pixel of it is inside the box
 // less a pixel all round
 const DRAPES = { cloak: { cloak: "travel" }, coat: { over: "coat" }, skirt: { legs: "skirt" }, apron: { torso: "smock", apron: "apron" } }
-const DIRS = ["s", "sw", "w", "nw", "n"], boxes = []
-for (const b of Object.keys(kit.BODIES)) for (const [d, s] of Object.entries(DRAPES)) {
+const DIRS = ["s", "sw", "w", "nw", "n"], BIPED = Object.keys(kit.BODIES).filter((b) => !kit.BODIES[b].arachnid), boxes = []
+for (const b of BIPED) for (const [d, s] of Object.entries(DRAPES)) {
   const { cell } = kit.character(`cell_${b}_${d}`, { body: b, outfit: "bare", hair: "none", ...s, dirs: DIRS })
   boxes.push([`cell_${b}_${d}`, cell])
 }
@@ -48,7 +48,7 @@ scene("character_kit_cells", { w: DIRS.length * CX + 8, h: boxes.length * CY + 8
 // and every headwear (kit.HATS) on every body whose head it fits, the bare mannequin under it: the cell holds a brim, a
 // pointed hat's tip, a hood's cowl
 const hats = []
-for (const b of Object.keys(kit.BODIES)) for (const [k, P] of Object.entries(kit.HATS)) if (P.fits.head.includes(kit.BODIES[b].head ?? "human")) {
+for (const b of BIPED) for (const [k, P] of Object.entries(kit.HATS)) if (P.fits.head.includes(kit.BODIES[b].head ?? "human")) {
   const { cell } = kit.character(`hw_${b}_${k}`, { body: b, outfit: "bare", hair: "none", headwear: k, dirs: DIRS })
   hats.push([`hw_${b}_${k}`, cell])
 }
@@ -60,7 +60,7 @@ scene("character_kit_headwear", { w: DIRS.length * CX + 8, h: hats.length * CY +
 // quarterstaff and a pack, a bow and a quiver, a mage's staff and a lantern
 const DIRS8 = ["s", "sw", "w", "nw", "n", "ne", "e", "se"], LOADS = { spear: { held: "spear", off: "tallshield", hip: "scabbard" }, staff: { held: "quarterstaff", back: "pack" },
   bow: { off: "bow", back: "quiver" }, mage: { held: "magestaff", off: "lantern", hip: "pouch" } }, held = []
-for (const b of Object.keys(kit.BODIES)) for (const [k, s] of Object.entries(LOADS)) {
+for (const b of BIPED) for (const [k, s] of Object.entries(LOADS)) {
   const { cell } = kit.character(`th_${b}_${k}`, { body: b, outfit: "bare", hair: "none", ...s })
   held.push([`th_${b}_${k}`, cell])
 }
@@ -72,7 +72,7 @@ scene("character_kit_held", { w: DIRS8.length * TX + 8, h: held.length * TY + 8,
 // tail down the back, a long beard, a dwarf's braids) on every body they fit, each with a face of its own
 const LONG = { ponytail: { hair: "ponytail", face: "young_f" }, twotails: { hair: "twotails", face: "freckled_f" }, topknot: { hair: "topknot", face: "stern" }, crest: { hair: "crest", face: "scarred" },
   loose: { hair: "loose", face: "young" }, longback: { hair: "longback", face: "old_f" }, lowtie: { hair: "lowtie", face: "plain" }, long: { hair: "ring", beard: "long", face: "old" }, dwarf: { hair: "cropped", beard: "dwarf", face: "stern" } }, hairs = []
-for (const b of Object.keys(kit.BODIES).filter((b) => !kit.BODIES[b].head)) for (const [k, s] of Object.entries(LONG)) {
+for (const b of BIPED.filter((b) => !kit.BODIES[b].head)) for (const [k, s] of Object.entries(LONG)) {
   const { cell } = kit.character(`hr_${b}_${k}`, { body: b, outfit: "bare", ...s, dirs: DIRS })
   hairs.push([`hr_${b}_${k}`, cell])
 }
@@ -81,7 +81,7 @@ scene("character_kit_hair", { w: DIRS.length * CX + 8, h: hairs.length * CY + 8,
   ...hairs.flatMap(([n], i) => DIRS.map((d, k) => stamp(`${n}_stand_${d}`, ...at(i, k), { id: `${n}_${d}` }))))
 // and every class outfit (kit.OUTFITS: plate and a tabard, mail, robes, vestments, a fur mantle) on every body it fits
 const CLASSES = ["knight", "manatarms", "ranger", "rogue", "mage", "cleric", "monk", "barbarian", "noble", "peasant"], outfits = []
-for (const b of Object.keys(kit.BODIES)) for (const o of CLASSES) {
+for (const b of BIPED) for (const o of CLASSES) {
   const s = { body: b, outfit: o, hair: "none", dirs: DIRS }
   if (kit.check(s)) continue
   const { cell } = kit.character(`cl_${b}_${o}`, s)
@@ -93,7 +93,7 @@ scene("character_kit_outfits", { w: DIRS.length * CX + 8, h: outfits.length * CY
 // and the armor's alternatives in the outfits that wear the originals, on every body they fit
 const ALTS = { knight2: { outfit: "knight", mail: "mail2", over: "breastplate2", shoulders: "pauldrons2" }, manatarms2: { outfit: "manatarms", mail: "mail2" },
   rogue2: { outfit: "rogue", over: "studded2" }, cleric2: { outfit: "cleric", mail: "mail2" } }, alts = []
-for (const b of Object.keys(kit.BODIES)) for (const [k, o] of Object.entries(ALTS)) {
+for (const b of BIPED) for (const [k, o] of Object.entries(ALTS)) {
   const s = { body: b, hair: "none", ...o, dirs: DIRS }
   if (kit.check(s)) continue
   const { cell } = kit.character(`al_${b}_${k}`, s)
@@ -107,6 +107,7 @@ scene("character_kit_armor2", { w: DIRS.length * CX + 8, h: alts.length * CY + 8
 // hair down the back, a high tail and two tails hanging a frame behind, a cloak, a pack, a lantern swinging
 const WALKS = { medium: { held: "spear", off: "tallshield", torso: "robe", legs: "trousers", feet: "shoes", hair: "longback" },
   short: { held: "quarterstaff", back: "pack", torso: "habit", legs: "trousers", feet: "shoes", hair: "ponytail", beard: "dwarf" },
+  stout: { head: "auto_boiler", headwear: "toque", outfit: "bare", torso: "oven", cloak: "neckerchief", back: "smokestack", held: "ladle", off: "pot" },
   tall: { held: "spear", off: "tallshield", torso: "robe", legs: "trousers", feet: "shoes", hair: "twotails", cloak: "travel" },
   large: { held: "axe", torso: "harness", legs: "breeches", feet: "hooves", digi: true, head: "bull", mane: "bull", tail: "bull", belt: "belt" },
   beast: { held: "magestaff", off: "lantern", torso: "robe", legs: "trousers", feet: "shoes", cloak: "travel" } }, walks = []
@@ -120,7 +121,7 @@ scene("character_kit_walk", { w: DIRS8.length * TX + 8, h: walks.length * TY + 8
 // across
 const FIGHTS = { spear: [{ held: "spear", off: "tallshield" }, ["thrust", "block"]], bow: [{ off: "bow", back: "quiver" }, ["shoot"]], staff: [{ held: "magestaff" }, ["cast", "conjure"]],
   staff2: [{ held: "magestaff", staff: "two" }, ["cast"]], axe: [{ held: "axe" }, ["slash"]], quarter: [{ held: "quarterstaff" }, ["ready"]] }, fights = []
-for (const b of Object.keys(kit.BODIES)) for (const [k, [s, moves]] of Object.entries(FIGHTS)) {
+for (const b of BIPED) for (const [k, [s, moves]] of Object.entries(FIGHTS)) {
   const { cell } = kit.character(`ft_${b}_${k}`, { body: b, outfit: "bare", hair: "none", ...s, moves })
   for (const m of moves) fights.push([`ft_${b}_${k}_${m}`, cell])
 }
@@ -131,7 +132,7 @@ scene("character_kit_fight", { w: DIRS8.length * FX + 8, h: fights.length * FY +
   expect: fights.flatMap(([n, c], i) => DIRS8.map((d, k) => { const [x, y] = fat(i, k, c); return { inside: [`${n}_${d}`, [x - c.pivot[0] + 1, y - c.pivot[1] + 1, c.w - 2, c.h - 2]] } })) },
   ...fights.flatMap(([n, c], i) => DIRS8.map((d, k) => stamp(`${n}_${d}_ck`, ...fat(i, k, c), { id: `${n}_${d}` }))))
 // and the modular fantasy race parts (the tenth): ears (pointed, cat, rabbit, goblin), horns (curved, ram, bull,
-// antlers), wings and batwings, new heads (reptile, frog, skull, automaton), digitigrade legs and the tapered great helm
+// antlers, antennae), wings and batwings, new heads (reptile, frog, skull, automaton, auto_dome, auto_boiler, auto_veteran, auto_beak, auto_avian, auto_botanical, auto_mask, auto_triface), arachnid/centaur/slender/stout chassis, digitigrade legs and the tapered great helm
 const RACES = {
   elf: { ears: "pointed", hair: "loose", outfit: "ranger", colors: { hair: "blond", cloak: "green" } },
   catkin: { ears: "cat", tail: "cat", digi: true, outfit: "rogue", colors: { hair: "ginger", skin: "fair" } },
@@ -148,7 +149,15 @@ const RACES = {
   reptile: { head: "reptile", tail: "reptile", digi: true, outfit: "barbarian", colors: { scales: "emerald", eyes: "amber" } },
   frog: { body: "short", head: "frog", outfit: "cleric", off: "roundshield", colors: { scales: "frog" } },
   skull: { head: "skull", outfit: "bare", torso: "harness", over: "breastplate2", shoulders: "pauldrons2", belt: "belt", feet: "boots", headwear: "helmet", colors: { bones: "ivory", plate: "iron", shoulders: "iron", helm: "iron" } },
-  automaton: { body: "tall", head: "automaton", outfit: "knight", colors: { chassis: "gilt", visor: "ember", plate: "bronze", apron: "navy" } },
+  automaton: { body: "tall", head: "automaton", hair: "cables", headwear: "hooddown", outfit: "bare", torso: "scholar", over: "baldric", belt: "belt", hip: "pouch", back: "scrollcase", held: "map", colors: { chassis: "bronze", visor: "ember", hat: "sage", torso: "sage", trim: "linen", over: "brown", belt: "brown", metal: "brass", pack: "canvas", gear: "brown" } },
+  automaton_dome: { body: "large", head: "auto_dome", outfit: "bare", shoulders: "overgrown", apron: "loincloth", cloak: "scarf", back: "exhaust", colors: { chassis: "porcelain", visor: "ember", shoulders: "porcelain", trim: "moss", metal: "brass", apron: "linen", device: "linen", cloak: "red", pack: "porcelain", fit: "bronze" } },
+  automaton_boiler: { body: "stout", head: "auto_boiler", headwear: "toque", outfit: "bare", torso: "oven", cloak: "neckerchief", back: "smokestack", held: "ladle", off: "pot", colors: { chassis: "bronze", visor: "ember", hat: "white", band: "mustard", torso: "porcelain", cloak: "red", fit: "bronze", metal: "brass" } },
+  automaton_veteran: { body: "tall", head: "auto_veteran", hair: "shortcables", outfit: "bare", torso: "cuirass", shoulders: "spiked", cloak: "mantle", belt: "tasset", apron: "loincloth", off: "broadsword", colors: { chassis: "bronze", visor: "ivory", plate: "bronze", shoulders: "bronze", belt: "brown", cloak: "red", apron: "linen", device: "linen", metal: "brass", steel: "iron", fit: "bronze", gear: "brown" } },
+  automaton_beak: { body: "tall", head: "auto_beak", horns: "antennae", headwear: "hood", outfit: "bare", torso: "surcoat", back: "mothwings", off: "lantern", colors: { chassis: "gilt", visor: "ember", horns: "ivory", hat: "plum", torso: "plum", trim: "linen", metal: "gold", wings: "linen", fit: "iron" } },
+  automaton_avian: { body: "slender", digi: true, head: "auto_avian", hair: "vinetresses", headwear: "wreath", outfit: "bare", torso: "sanctuary", belt: "censerbelt", back: "halo", held: "lily", colors: { chassis: "brass", visor: "ember", hat: "moss", band: "white", horns: "sage", torso: "green", trim: "porcelain", metal: "brass", belt: "brown", fit: "brass", pack: "white", face: "moss", gem: "ivory" } },
+  automaton_botanical: { body: "centaur", head: "auto_botanical", headwear: "veil", outfit: "bare", apron: "caparison", back: "cistern", off: "wateringcan", colors: { chassis: "porcelain", visor: "aqua", hat: "porcelain", band: "olive", apron: "olive", device: "porcelain", pack: "porcelain", fit: "bronze", gear: "lavender", gem: "aqua" } },
+  automaton_mask: { body: "medium", head: "auto_mask", headwear: "hood", outfit: "bare", torso: "smock", apron: "apron", back: "boiler", off: "lantern", colors: { chassis: "porcelain", visor: "azure", hat: "linen", torso: "linen", apron: "olive", pack: "white", fit: "bronze" } },
+  automaton_triface: { body: "arachnid", head: "auto_triface", headwear: "reliquary", outfit: "bare", torso: "surcoat", held: "scales", off: "quill", colors: { chassis: "gilt", helm: "gilt", band: "red", torso: "red", trim: "linen", metal: "gold", steel: "silver", fit: "iron", face: "red" } },
 }, races = []
 for (const [k, s] of Object.entries(RACES)) {
   const { cell } = kit.character(`rc_${k}`, { ...s, dirs: DIRS })
@@ -160,7 +169,7 @@ scene("character_kit_races", { w: DIRS.length * RX + 8, h: races.length * RY + 8
   ...races.flatMap(([n, c], i) => DIRS.map((d, k) => stamp(`${n}_stand_${d}`, ...rat(i, k, c), { id: `${n}_${d}` }))))
 // and status & evade moves (the eleventh): dodge, downed and dead on every body in the eight directions, every frame
 const STATUS_MOVES = ["dodge", "downed", "dead"], statuses = []
-for (const b of Object.keys(kit.BODIES)) {
+for (const b of BIPED) {
   const { cell } = kit.character(`st_${b}`, { body: b, outfit: "bare", hair: "none", moves: STATUS_MOVES })
   for (const m of STATUS_MOVES) statuses.push([`st_${b}_${m}`, cell])
 }

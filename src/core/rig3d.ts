@@ -113,7 +113,7 @@ export function bodyOf(spec: Record<string, unknown> = {}): Body {
  * middle) stands from upright as drawn, turned to it in the picture's plane about the chest, + its head toward the
  * picture's right (forward, for a figure facing right: lying back, the head stands over the chest, the chin on it).
  */
-export interface Pose { feet?: number[][]; lift?: number[]; toes?: number[]; heel?: number[]; point?: (number | null)[]; down?: number; rise?: number; away?: number; lean?: number; tilt?: number; turn?: number; twist?: number; head?: number; hands?: number[][]; elbow?: number[] | number[][] | { l?: number[]; r?: number[] }; grip?: { from: number[]; to: number[]; at: number[] }; air?: boolean; roll?: number; nod?: number; [k: string]: unknown }
+export interface Pose { feet?: number[][]; lift?: number[]; toes?: number[]; heel?: number[]; point?: (number | null)[]; down?: number; rise?: number; away?: number; shift?: number[]; lean?: number; tilt?: number; turn?: number; twist?: number; head?: number; hands?: number[][]; elbow?: number[] | number[][] | { l?: number[]; r?: number[] }; grip?: { from: number[]; to: number[]; at: number[] }; air?: boolean; roll?: number; nod?: number; [k: string]: unknown }
 
 /** A piece of a part: its field, and where on it a point is: h along it (0..1) and a round it (radians from the way the body faces, toward its right), and its paint. */
 export interface Piece { field: Sdf; at: (p: V3) => [number, number, V3]; paint?: unknown }
@@ -194,8 +194,10 @@ export function jointsOf(B: Body, p: Pose, heading: number): Joints {
   if (g !== undefined && !(g && typeof g === "object" && [g.from, g.to].every((q) => Array.isArray(q) && q.length === 3 && q.every(Number.isFinite)) && Array.isArray(g.at) && g.at.length === 2 && g.at.every(Number.isFinite)))
     throw new PxError(`rig3d: a pose's grip is { from: [forward, right, up], to: [...] (px from under the pelvis), at: [left, right] (each hand's share of the way) }, got ${JSON.stringify(p.grip)}`);
   const grip = g && ([local([0, 0, 0], sh, ...g.from), local([0, 0, 0], sh, ...g.to)] as [V3, V3]);
+  const shift = p.shift ?? [0, 0];
+  if (!Array.isArray(shift) || shift.length !== 2 || !shift.every(Number.isFinite)) throw new PxError(`rig3d: a pose's shift is [forward, right] (px), got ${JSON.stringify(p.shift)}`);
   const spine = unit(add(add(mul(UP, Math.cos(lean)), mul(sh.f, Math.sin(lean))), mul(sh.r, Math.sin(tilt))));
-  const pelvis: V3 = [0, 0, B.hip - down], chest = add(pelvis, mul(spine, B.torso + rise));
+  const pelvis: V3 = local([0, 0, B.hip - down], { f, r }, shift[0], shift[1], 0), chest = add(pelvis, mul(spine, B.torso + rise));
   // the neck along the spine, or turned about the chest to stand `nod` from upright once roll has turned the figure
   let head = add(chest, mul(spine, B.neck));
   if (p.nod !== undefined) {
