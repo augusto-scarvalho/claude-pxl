@@ -15,12 +15,14 @@ every command and flag.
    with `PXL list <file> --own --find <words>` and read only the line ranges needed — never dump whole
    multi-thousand-line files. Given a reference: `PXL shot` or `PXL study` handles images, GIFs, video
    (JPEG/WebP/video need ffmpeg), PNG frame folders (`--px 1`), and 3D models (`.stl`/`.glb`/`.obj`/`.blend`,
-   `--up z|y`; `PXL help "characters 2"`). `PXL blender` converts `.blend` ↔ `.glb` headlessly.
+   `--up z|y`, `--yaw N`, `--bg #hex`; `PXL help "characters 2"`). `PXL blender` converts `.blend` ↔ `.glb` headlessly.
 2. Look in one call: `PXL shot art.px.js <name>` renders to `out/_shot/<name>.png` (or straight to
    `--out FILE.png` / `FILE.gif`), reports changes since the last shot, and prints `check` warnings.
    Pack multiple views into **one** contact sheet and one process instead of separate calls: `a+b+c`
    joins labelled cells on one row (spaces start new rows), `--cols N` wraps entries/globs/GIFs into
-   N columns, and `--quiet` (`-q`) drops non-warning chatter. Also: `--frames 0,12,30`, `--at x,y,w,h`,
+   N columns, `--labels` adds left row labels on `--frames all` PNGs and uniform labelled cells on
+   `--gif` grids, `--bg #hex` overrides the matte background (also on `build --share N --bg #hex`),
+   and `--quiet` (`-q`) drops non-warning chatter. Also: `--frames 0,12,30`, `--at x,y,w,h`,
    `--gif`, `--grey`, `--ref`, `--boxes`, `--sockets`. Exact pixels: `PXL ascii art.px.js <name...>`
    (`--trim`, `--anchor`, `--parts`, `--at x,y,w,h`). Scenes: `PXL describe art.px.js <scene>`
    (`--brief` when busy) prints positions, gaps, cover, contrast and motion as text — answer layout
@@ -133,11 +135,11 @@ One line per area; `PXL help <name>` prints full details for any op or option.
 - **Effects & spells**: `effect(kind)` (dissolve, pixelate, dither, tint, distort, emit, aura,
   `sway({ pad, profile, lag })`, energy), per-copy `fx`; `smoke()`, `emitter()` + `particles()`,
   `trail()`, `ability()`; `cast(spell(...))` (per-primitive depth in `mesh()`; `depth: "single"` legacy).
-- **3D fields**: `sdf` (`lathe`, `prism`, `orient`, `grow`, closed planes, `mat({ override: true })`) via
+- **3D fields**: `sdf` (`frustum`, `planeAt`, `lathe`, `prism`, `orient`, `grow`, closed planes, `mat({ override: true })`) via
   `surface()` (`flat`, `clean`), `voxels()`, `mesh()`, `volume()`, `draw3d()`, `sdf.scatter` +
   `sdf.splats("file.ply")` + `splats({ cast })`, `decal()`, `world3d` + `make3d` + `expect3d`, scoped `look3d`,
   `turnaround({ sockets, pivot })`, `rig3d` (`rig3d.joints()`, per-move `w`/`h`/`pivot`/`headings`,
-  `j.union()`, `j.rod`/`j.smear` `{ over }`, `over: "depth"`, `views` `{ grid, on }` retouch), `export3d` (`PXL help "scenes 17"`).
+  `shift`, `j.frustum()`, `j.union()`, `j.rod`/`j.smear` `{ over }`, `over: "depth"`, `views` `{ grid, on }` retouch), `export3d` (`PXL help "scenes 17"`).
 - **Procedural texture**: `hash`, `vnoise`, `fbm`, `fbmLoop`, `bayer`, `seamless` (`PXL help vnoise`).
 
 ## Examples

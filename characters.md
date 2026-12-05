@@ -281,6 +281,9 @@ What the first tries of the traveler (34 px) got wrong, and the fix:
 - Front, the face merging with the clothes: a dark row under the chin (the jaw's shadow) parts them.
 - Profile, the face jutting forward: the head over the neck, the face no further out than the chest.
 - A fix to one view changed another the user had approved: keep approved views, edit the rest.
+- Sub-pixel limbs breaking into floating dots: keep SDF struts, talons and slim shins at radius `>= 0.75 px` (thinner parts drop pixels across headings; `pxl check --edges` flags detached islands), and use `j.frustum()` / `sdf.frustum()` for flat-ended greaves, gauntlets and flared cuffs so spherical end-caps never bulge past joints.
+- Bulbous diagonal beaks or visors: a forward cone reads as a long nose at 45° (`sw`); keep the skull plan near-circular (`rx ≈ ry`) for even width across `s`/`sw`/`w`, plane-slice sharp visor/beak silhouettes with `sdf.planeAt(point, normal)`, and foreshorten diagonal `runs()` retouches cleanly.
+- Metallic constructs reading as organic/feathered: separate ceramic/brass automata from organic creatures with cool dark-iron joint collars, recessed dark optic housings with emitting visor slits (`views()` retouch propagates `emit`), and eye-level mechanical ear/hinge landmarks; inspect dark outlines and animated GIFs on a neutral matte (`pxl shot --bg #363a44 --labels`, `pxl build --share 4 --bg #363a44`).
 
 A new move is another pose of the same skeleton, in every direction at once (`tr_kneel_*`: kneeling
 to lay a flower). Judge it as blocks first (`bk_<move>_<dir>`: the same skeleton in flat colors, the

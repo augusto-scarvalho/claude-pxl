@@ -1910,3 +1910,26 @@ See [docs/mounts-improvements.md](docs/mounts-improvements.md) and [docs/perf-no
   overlapping crossing-object splitting (`sodium_hour` `10% → 14%`, `33 → 39` cars; `forest` `53% → 63%`), and two-layer
   translucent/additive floating-body tracking (ghosts separated from stationary pulsing lights).
 
+## Character Kit Revamp, Review CLI & DSL Ergonomics (2026-12)
+
+- [x] **Bearkin/Panda & 8 Construct/Automaton Archetypes in `lib/characters/kit.px.js`**: added four new body chassis
+  (`stout`, `slender`, six-legged `arachnid`, four-legged `centaur`), ursine `bear`/`panda` heads + coats, eight bespoke
+  construct heads (`auto_dome`, `auto_boiler`, `auto_veteran`, `auto_botanical`, `auto_beak`, `auto_avian`, `auto_mask`,
+  `auto_triface`), `Pose.shift` horizontal chassis translation, `views()` retouch emission propagation, ceramic/brass
+  chassis palettes (`brass`, `bronze`, `iron`, `porcelain`, `stone`, `botanical`, `copper`), specialty garments/props/headwear,
+  and `noMount` enforcement in `lib/characters/mounts.px.js`.
+- [x] **Review CLI ergonomics (`--bg #hex`, `--labels`, `--yaw N`, glob GIF grids, friendly hints)**: `pxl shot` supports
+  solid matte `--bg #hex`, `--labels` (left row gutters on `--frames all` PNG sheets and uniform centered-cell labelled
+  `--gif` grids with automatic glob/group expansion), and `--yaw N` / `--bg #hex` on 3D model `shot`/`study`; `pxl build
+  --share N --bg #hex` composites share PNGs/GIFs onto a solid matte for dark GIF viewers; `ascii --only` and unknown
+  commands (`render`) emit targeted hints.
+- [x] **SDF & rig3d primitives + kit invariants & zero-warning `character_kit`**: exact flat-ended `sdf.frustum(a, b, r0, r1?)`
+  + `j.frustum()` (`lip: 1`, tight bounds, replacing hand-rolled plane-sliced `bellCone` in `kit.px.js`), intuitive
+  `sdf.planeAt(point, normal)`, `pxl check --edges` detached opaque island detection (`LOOK: islands:`, using `figureImg` on
+  `rig3d` figures), automaton visor optic (`☆✦✧`) eye-visibility guard across `s`/`sw`, named color-table errors + exhaustive
+  catalog invariant test, and natural `shoot`/`slash` elbow hints dropping `examples/hd2d/character_kit.px.js` from 72
+  warnings to 0.
+- [ ] **Unarmed combat moves (`punch`, `kick`) in `lib/characters/kit.px.js`**: add unarmed strike animations across bodies
+  (including digitigrade, stout, slender, large, tall, medium, short, beast) with strike sockets and smear arcs.
+
+
