@@ -252,7 +252,7 @@ test("kit.swap() and kit.export() across atlas, per-dir and strips layouts with 
   assert.throws(() => loadArt(INC + `kit.export("x", {}, { nope: 1 })`, "e.px.js"), /unknown option 'nope'/);
   assert.throws(() => loadArt(INC + `kit.export("x", {}, { layout: "sheet" })`, "e.px.js"), /layout must be "atlas", "per-dir" or "strips"/);
   assert.throws(() => loadArt(INC + `kit.export("x", {}, { dirs: "16" })`, "e.px.js"), /unknown dirs preset '16'/);
-  assert.throws(() => loadArt(INC + `kit.export("x", {}, { moves: "dance" })`, "e.px.js"), /moves must be "basic", "combat", "all"/);
+  assert.throws(() => loadArt(INC + `kit.export("x", {}, { moves: "dance" })`, "e.px.js"), /moves must be "basic", "combat", "unarmed", "all"/);
 });
 
 test("tall body coat shoulders, jerkin back arms, and dark inner-line silhouettes stay intact", () => {
@@ -385,4 +385,102 @@ test("kit invariants: every catalog default color valid, every supported head+ha
     }
   }
   assert.deepEqual(elbowBad, [], `unexpected elbow warnings: ${elbowBad.join(", ")}`);
+});
+
+test("unarmed & close-quarters combat arsenal (jab, punch, hook, uppercut, onetwo, kicks, elbow, knee, headbutt): loadouts, multi-hit sockets, robe kick-slit purity, export preset, and zero poseFlaws", () => {
+  // loadout guards: punches/elbow need empty main hand, jab needs empty off hand, onetwo needs both empty
+  assert.throws(() => loadArt(INC + `kit.character("b1", { held: "sword", moves: ["punch"], dirs: ["s"] })`, "bad-punch.px.js"), /a punch needs an empty main hand/);
+  assert.throws(() => loadArt(INC + `kit.character("b2", { held: "sword", moves: ["hook"], dirs: ["s"] })`, "bad-hook.px.js"), /a hook needs an empty main hand/);
+  assert.throws(() => loadArt(INC + `kit.character("b3", { held: "sword", moves: ["uppercut"], dirs: ["s"] })`, "bad-uppercut.px.js"), /an uppercut needs an empty main hand/);
+  assert.throws(() => loadArt(INC + `kit.character("b4", { held: "sword", moves: ["elbow"], dirs: ["s"] })`, "bad-elbow.px.js"), /an elbow strike needs an empty main hand/);
+  assert.throws(() => loadArt(INC + `kit.character("b5", { off: "roundshield", moves: ["jab"], dirs: ["s"] })`, "bad-jab.px.js"), /a jab needs an empty off hand/);
+  assert.throws(() => loadArt(INC + `kit.character("b6", { off: "roundshield", moves: ["onetwo"], dirs: ["s"] })`, "bad-onetwo.px.js"), /a one-two combo needs both hands empty/);
+
+  const p = loadArt(INC + `
+    const ALL = ["jab", "punch", "hook", "uppercut", "onetwo", "lowkick", "frontkick", "kick", "highkick", "roundhouse", "elbow", "knee", "headbutt"]
+    const BODS = [
+      ["med", { body: "medium", outfit: "monk", moves: ALL, dirs: ["sw"] }],
+      ["sh", { body: "short", outfit: "traveler", moves: ALL, dirs: ["w"] }],
+      ["tl", { body: "tall", outfit: "rogue", moves: ALL, dirs: ["sw"] }],
+      ["shld", { body: "tall", outfit: "rogue", off: "roundshield", moves: ["punch", "hook", "uppercut", "elbow", "frontkick", "roundhouse", "knee", "headbutt"], dirs: ["sw"] }],
+      ["lg", { body: "large", head: "bear", mane: "bear", tail: "bear", hands: "bear", outfit: "barbarian", shoulders: "none", moves: ALL, dirs: ["sw"] }],
+      ["st", { body: "stout", head: "auto_boiler", headwear: "toque", outfit: "bare", torso: "oven", moves: ALL, dirs: ["w"] }],
+      ["sl", { body: "slender", digi: true, head: "auto_avian", outfit: "bare", torso: "sanctuary", moves: ALL, dirs: ["sw"] }],
+      ["ct", { body: "centaur", head: "auto_botanical", outfit: "bare", apron: "caparison", moves: ALL, dirs: ["sw"] }],
+      ["ar", { body: "arachnid", head: "auto_triface", outfit: "bare", torso: "surcoat", moves: ALL, dirs: ["sw"] }],
+      ["armed", { body: "medium", outfit: "knight", held: "sword", moves: ["jab", "lowkick", "frontkick", "highkick", "roundhouse", "knee", "headbutt"], dirs: ["sw"] }],
+    ]
+    for (const [name, spec] of BODS) kit.character(name, spec)
+    kit.export("unarmed_exp", { outfit: "monk" }, { moves: "unarmed", dirs: ["s"], layout: "strips" })
+    kit.export("combat_exp", { outfit: "monk" }, { moves: "combat", dirs: ["s"], layout: "strips" })
+    kit.export("armed_exp", { outfit: "knight", held: "sword" }, { moves: "combat", dirs: ["s"], layout: "strips" })
+  `, "kit-unarmed.px.js");
+
+  // export presets: "unarmed" exports full martial-arts moveset; "combat" keeps lean punch+kick
+  const sheetNames = new Set(p.sheets.map((s) => s.name));
+  for (const mv of ["jab", "punch", "hook", "uppercut", "onetwo", "lowkick", "frontkick", "highkick", "roundhouse", "elbow", "knee", "headbutt"]) {
+    assert.ok(sheetNames.has(`unarmed_exp_${mv}_s`), `unarmed export should include ${mv}`);
+  }
+  assert.ok(sheetNames.has("combat_exp_punch_s"), "unarmed combat export should include punch");
+  assert.ok(sheetNames.has("combat_exp_kick_s"), "unarmed combat export should include kick");
+  assert.ok(!sheetNames.has("armed_exp_punch_s"), "armed combat export should omit punch");
+  assert.ok(sheetNames.has("armed_exp_kick_s"), "armed combat export should still include kick");
+
+  // verify strike metadata, hit sockets (including multi-hit onetwo f1 + f4), and pure distance fields (including robe kick-slits!)
+  const prevOn = kept.on, prevLeft = kept.left;
+  const impure: string[] = [];
+  kept.on = () => true;
+  kept.left = (who, _f, _ms, paint) => { if (!paint) impure.push(who); };
+  try {
+    const checks: [string, number[]][] = [
+      ["tl_jab_sw", [1]],
+      ["tl_punch_sw", [3]],
+      ["tl_hook_sw", [3]],
+      ["tl_uppercut_sw", [3]],
+      ["tl_onetwo_sw", [1, 5]],
+      ["med_lowkick_sw", [3]],
+      ["med_frontkick_sw", [3]],
+      ["med_highkick_sw", [3]],
+      ["med_roundhouse_sw", [4]],
+      ["sl_highkick_sw", [3]],
+      ["sl_roundhouse_sw", [4]],
+      ["sl_knee_sw", [3]],
+      ["tl_elbow_sw", [3]],
+      ["tl_knee_sw", [3]],
+      ["tl_headbutt_sw", [3]],
+      ["ct_roundhouse_sw", [4]],
+      ["ar_roundhouse_sw", [4]],
+      ["armed_jab_sw", [1]],
+      ["armed_headbutt_sw", [3]],
+    ];
+    for (const [name, strikeFs] of checks) {
+      const frs = p.frames(name);
+      for (const fi of strikeFs) {
+        assert.equal(frs[fi].img.info?.strike, true, `${name} frame ${fi} should have info.strike === true`);
+        assert.ok(frs[fi].img.sockets?.hit, `${name} frame ${fi} should set sockets.hit`);
+      }
+    }
+  } finally {
+    kept.on = prevOn;
+    kept.left = prevLeft;
+  }
+  assert.deepEqual(impure, [], `expected 0 non-pure distance fields during unarmed combat, got: ${impure.join(", ")}`);
+
+  // verify zero poseFlaws across every body and frame of every unarmed/close-quarters move (same thresholds as pxl check)
+  const UNARMED_SET = new Set(["jab", "punch", "hook", "uppercut", "onetwo", "lowkick", "frontkick", "kick", "highkick", "roundhouse", "elbow", "knee", "headbutt"]);
+  const bad: string[] = [];
+  for (const r of p.figures.values()) {
+    for (const [m, mv] of Object.entries(r.moves)) {
+      if (!UNARMED_SET.has(m)) continue;
+      for (let f = 0; f < mv.frames; f++) {
+        const po = mv.pose(f, 180), fl = poseFlaws(r.body, jointsOf(r.body, po, 180));
+        if (fl.floats > 0.5) bad.push(`${m}@f${f}:floats=${fl.floats.toFixed(1)}`);
+        if (fl.reach > 0.5) bad.push(`${m}@f${f}:reach=${fl.reach.toFixed(1)}`);
+        if (fl.armReach > 1.5) bad.push(`${m}@f${f}:armReach=${fl.armReach.toFixed(1)}`);
+        if (fl.elbow > 0.5) bad.push(`${m}@f${f}:elbow=${fl.elbow.toFixed(1)}`);
+        if ((po.toes !== undefined || po.heel !== undefined || po.point !== undefined) && fl.ankle > 0.5) bad.push(`${m}@f${f}:ankle=${fl.ankle.toFixed(1)}`);
+      }
+    }
+  }
+  assert.deepEqual(bad, [], `unexpected unarmed poseFlaws: ${bad.join(", ")}`);
 });

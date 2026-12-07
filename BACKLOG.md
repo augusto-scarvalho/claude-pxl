@@ -1929,7 +1929,11 @@ See [docs/mounts-improvements.md](docs/mounts-improvements.md) and [docs/perf-no
   `rig3d` figures), automaton visor optic (`☆✦✧`) eye-visibility guard across `s`/`sw`, named color-table errors + exhaustive
   catalog invariant test, and natural `shoot`/`slash` elbow hints dropping `examples/hd2d/character_kit.px.js` from 72
   warnings to 0.
-- [ ] **Unarmed combat moves (`punch`, `kick`) in `lib/characters/kit.px.js`**: add unarmed strike animations across bodies
-  (including digitigrade, stout, slender, large, tall, medium, short, beast) with strike sockets and smear arcs.
+- [x] **Unarmed & close-quarters combat moves in `lib/characters/kit.px.js`**: added 12 martial-arts strikes across all
+  bodies (`jab`, `punch`, `hook`, flexed-elbow `uppercut`, 2-hit `onetwo` combo, `lowkick`, `frontkick` with `kick`
+  alias, `highkick`, `roundhouse`, `elbow`, `knee`, `headbutt`) plus the `"unarmed"` `kit.export` preset, multi-hit
+  `strikeFrames` metadata, grounded `footDz` lift fix across all foot builders, automatic martial-arts V-slit staging in
+  `drape()` so skirts/robes part cleanly during kicks and knees, 3D linear limb smears + solid ink-edged crescent ribbons
+  in `fightDraw`, and synced 300/600 ms cadence with 0 `pxl check` warnings across all 8 tested body archetypes.
 
 
