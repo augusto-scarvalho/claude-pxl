@@ -62,10 +62,58 @@ export function perRow(n: number, w: number): number {
   return n <= fit ? n : Math.ceil(n / Math.ceil(n / fit));
 }
 
-/** The frames side by side (gaps between), in rows when they are too wide for one, cropped to `at`; transparent shows as `bg` (default flat gray). */
-export function shotRow(p: Project, name: string, frames: number[], at?: number[], ref = false, boxes?: Boxes, sockets?: Sockets, bg = EMPTY): Img {
-  const imgs = frames.map((f) => shotFrame(p, name, f, ref, boxes, sockets)), cols = perRow(imgs.length, at?.[2] ?? imgs[0].w);
-  return stack(Array.from({ length: Math.ceil(imgs.length / cols) }, (_, r) => cellRow(imgs.slice(r * cols, (r + 1) * cols), [at], bg)));
+/** The frames side by side (gaps between), in rows when they are too wide for one, cropped to `at` (or multiple `--at` regions as columns); transparent shows as `bg` (default flat gray). */
+export function shotRow(p: Project, name: string, frames: number[], at?: number[] | (number[] | undefined)[], ref = false, boxes?: Boxes, sockets?: Sockets, bg = EMPTY): Img {
+  const imgs = frames.map((f) => shotFrame(p, name, f, ref, boxes, sockets));
+  const regs: (number[] | undefined)[] = Array.isArray(at) && (at.length === 0 || Array.isArray(at[0]) || at[0] === undefined) ? (at as (number[] | undefined)[]) : [at as number[] | undefined];
+  if (regs.length > 1) return stack(imgs.map((im) => cellRow([im], regs, bg)));
+  const cols = perRow(imgs.length, regs[0]?.[2] ?? imgs[0].w);
+  return stack(Array.from({ length: Math.ceil(imgs.length / cols) }, (_, r) => cellRow(imgs.slice(r * cols, (r + 1) * cols), regs, bg)));
+}
+
+/** Whether `img` carries any finite 3D surface depth values. */
+export function hasDepth(img: Img): boolean {
+  if (!img.depth) return false;
+  for (let i = 0; i < img.depth.length; i++) if (Number.isFinite(img.depth[i])) return true;
+  return false;
+}
+
+const DEPTH_OVERLAY = 0xe6a438ff;
+/**
+ * Render an image's 3D depth buffer as a diagnostic map: finite depth scales from bright white (nearest)
+ * to dark slate (farthest); opaque pixels without finite depth (2D overlays, hand-painted heads, outer ink)
+ * show in warm amber; transparent pixels take `bg`.
+ */
+export function depthImg(img: Img, bg = EMPTY, range?: [number, number]): Img {
+  const out = new Img(img.w, img.h).fill(bg), Z = img.depth;
+  let zMin = range ? range[0] : Infinity, zMax = range ? range[1] : -Infinity;
+  if (!range && Z) {
+    for (let i = 0; i < Z.length; i++) if ((img.data[i] & 255) >= 128 && Number.isFinite(Z[i])) { if (Z[i] < zMin) zMin = Z[i]; if (Z[i] > zMax) zMax = Z[i]; }
+  }
+  const span = Number.isFinite(zMin) && zMax > zMin ? zMax - zMin : 1;
+  for (let i = 0; i < img.data.length; i++) {
+    if ((img.data[i] & 255) < 128) continue;
+    const z = Z ? Z[i] : Infinity;
+    if (!Number.isFinite(z)) { out.data[i] = DEPTH_OVERLAY; continue; }
+    const t = Math.max(0, Math.min(1, (z - zMin) / span));
+    const v = Math.round(245 - t * 203);
+    out.data[i] = ((v << 24) | (v << 16) | (v << 8) | 255) >>> 0;
+  }
+  return out;
+}
+
+/** Build a row of 3D depth diagnostic frames aligned with `shotRow`, sharing one [zMin, zMax] range across frames. */
+export function shotDepthRow(p: Project, name: string, frames: number[], at?: number[] | (number[] | undefined)[], bg = EMPTY): { img: Img; has3d: boolean } {
+  const raw = frames.map((f) => shotFrame(p, name, f, false));
+  let zMin = Infinity, zMax = -Infinity;
+  for (const im of raw) if (im.depth) for (let i = 0; i < im.depth.length; i++) if ((im.data[i] & 255) >= 128 && Number.isFinite(im.depth[i])) { if (im.depth[i] < zMin) zMin = im.depth[i]; if (im.depth[i] > zMax) zMax = im.depth[i]; }
+  const has3d = Number.isFinite(zMin);
+  const range: [number, number] | undefined = has3d ? [zMin, zMax] : undefined;
+  const imgs = raw.map((im) => depthImg(im, bg, range));
+  const regs: (number[] | undefined)[] = Array.isArray(at) && (at.length === 0 || Array.isArray(at[0]) || at[0] === undefined) ? (at as (number[] | undefined)[]) : [at as number[] | undefined];
+  if (regs.length > 1) return { img: stack(imgs.map((im) => cellRow([im], regs, bg))), has3d };
+  const cols = perRow(imgs.length, regs[0]?.[2] ?? imgs[0].w);
+  return { img: stack(Array.from({ length: Math.ceil(imgs.length / cols) }, (_, r) => cellRow(imgs.slice(r * cols, (r + 1) * cols), regs, bg))), has3d };
 }
 
 /** Does shot draw this asset's frames past its loop (an anim of more than one frame that loops)? */
@@ -314,8 +362,8 @@ export function findInDir(dir: string, name: string, preferGif = false): string 
   throw new PxError(`--vs ${dir}: could not find '${name}.png' or '${name}.gif' in ${dir} (checked root, sprites/, anims/, scenes/, _preview/)`);
 }
 
-/** Read a built strip/GIF from a folder into a shot row matching `frames` and optional crop `at`. */
-export function shotRowFromDir(dir: string, name: string, frames: number[], at?: number[], bg = EMPTY): Img {
+/** Read a built strip/GIF from a folder into a shot row matching `frames` and optional crop `at` (or multiple `--at` regions). */
+export function shotRowFromDir(dir: string, name: string, frames: number[], at?: number[] | (number[] | undefined)[], bg = EMPTY): Img {
   const p = findInDir(dir, name, frames.length > 1 || frames[0] > 0);
   const m = readMedia(p);
   let imgs = m.frames;
@@ -331,7 +379,9 @@ export function shotRowFromDir(dir: string, name: string, frames: number[], at?:
     }
   }
   const picked = frames.map((f) => imgs[Math.min(f, imgs.length - 1)]);
-  return cellRow(picked, [at], bg);
+  const regs: (number[] | undefined)[] = Array.isArray(at) && (at.length === 0 || Array.isArray(at[0]) || at[0] === undefined) ? (at as (number[] | undefined)[]) : [at as number[] | undefined];
+  if (regs.length > 1) return stack(picked.map((im) => cellRow([im], regs, bg)));
+  return cellRow(picked, regs, bg);
 }
 
 /** Read an animated clip (frames + ms) for `name` from a folder (for `pxl shot --gif --vs <dir>`). */

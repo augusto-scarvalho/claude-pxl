@@ -1794,3 +1794,93 @@ anim("hero_b", { w: 6, h: 5, frames: 2, fps: 8 }, (c) => c.px(2 + c.frame, 3, "b
     assert.match(rTypo.err, /did you mean 'shot'/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("Wave 5 CLI diagnostics: shot --gif --hold, --bands H, --depth, --vs multi --at, and describe FRAMES cx", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pxl-w5-"));
+  const run = async (argv: string[]) => {
+    const out: string[] = [], err: string[] = [], logFn = console.log, errFn = console.error;
+    console.log = (s: string) => out.push(String(s));
+    console.error = (s: string) => err.push(String(s));
+    try { const code = await main(argv); return { code, out: out.join("\n"), err: err.join("\n") }; }
+    finally { console.log = logFn; console.error = errFn; }
+  };
+  try {
+    const fileA = join(dir, "a.px.js"), fileB = join(dir, "b.px.js");
+    writeFileSync(fileA, `use("pico8")
+anim("short_mv", { w: 4, h: 4, ms: [100, 100] }, (c) => c.rect(0, 0, 4, 4, c.frame === 0 ? "8" : "b"))
+anim("long_mv",  { w: 4, h: 4, ms: [100, 100, 100] }, (c) => c.rect(c.frame, 1, 2, 2, "7"))
+sprite("ball3d", { w: 12, h: 12 }, surface(sdf.sphere(4).mat("s"), { view: "side", ppm: 1, at: [6, 6], mats: { s: "287" }, outline: "0" }), (c) => c.px(1, 1, "9"))
+sprite("flat2d", { w: 12, h: 12 }, (c) => { c.rect(1, 1, 4, 4, "8"); c.rect(7, 1, 4, 4, "b") })
+`);
+    writeFileSync(fileB, `use("pico8")
+sprite("flat2d", { w: 12, h: 12 }, (c) => { c.rect(1, 1, 4, 4, "8"); c.rect(7, 1, 4, 4, "7") })
+`);
+
+    // 1. shot --gif --hold holds shorter clip at its final frame instead of cutting mid-loop
+    const gifLoop = join(dir, "loop.gif"), gifHold = join(dir, "hold.gif");
+    const rLoop = await run(["shot", fileA, "short_mv", "long_mv", "--gif", "--scale", "1", "--out", gifLoop]);
+    assert.equal(rLoop.code, 0, rLoop.err);
+    assert.match(rLoop.out, /hint: shorter clips cut mid-loop/);
+    const rHold = await run(["shot", fileA, "short_mv", "long_mv", "--gif", "--hold", "--scale", "1", "--out", gifHold]);
+    assert.equal(rHold.code, 0, rHold.err);
+    assert.match(rHold.out, /the shorter held at their last frame/);
+    assert.doesNotMatch(rHold.out, /hint: shorter clips cut/);
+    const gLoop = decodeGif(readFileSync(gifLoop)), gHold = decodeGif(readFileSync(gifHold));
+    // At t=200ms (frame 2): short_mv restarted to frame 0 ("8" red) under loop, but held frame 1 ("b" green) under --hold!
+    assert.notEqual(gLoop.frames[2].img.get(0, 0), gHold.frames[2].img.get(0, 0));
+    assert.equal(gHold.frames[1].img.get(0, 0), gHold.frames[2].img.get(0, 0), "--hold keeps short_mv at its last frame during t=200..300ms");
+    // --hold without --gif errors cleanly
+    const rHoldErr = await run(["shot", fileA, "short_mv", "--hold"]);
+    assert.equal(rHoldErr.code, 1);
+    assert.match(rHoldErr.err, /--hold is for shot --gif/);
+
+    // 2. shot <tall.png> --bands H slices oversized reference PNG into exact native-pixel horizontal bands
+    const tallPng = join(dir, "refsheet.png");
+    const tall = new Img(20, 45).fill(pack(0x20, 0x30, 0x40));
+    tall.set(5, 25, pack(0xff, 0x00, 0x00));
+    writePng(tallPng, tall);
+    const bandDir = join(dir, "bands");
+    const rBands = await run(["shot", tallPng, "--bands", "20", "--out", bandDir]);
+    assert.equal(rBands.code, 0, rBands.err);
+    assert.match(rBands.out, /3 bands \(20x45 sliced every 20 px, 1x\)/);
+    const b0 = decodePng(readFileSync(join(bandDir, "refsheet_0.png")));
+    const b1 = decodePng(readFileSync(join(bandDir, "refsheet_1.png")));
+    const b2 = decodePng(readFileSync(join(bandDir, "refsheet_2.png")));
+    assert.deepEqual([b0.h, b1.h, b2.h], [20, 20, 5]);
+    assert.equal(b1.get(5, 5), pack(0xff, 0x00, 0x00), "band 1 preserves exact native pixel at y=25");
+
+    // 3. shot --depth renders 3D surface depth gradient + amber overlay marker, and notes 2D assets
+    const d3d = join(dir, "d3d.png"), d2d = join(dir, "d2d.png");
+    const rD3 = await run(["shot", fileA, "ball3d", "--depth", "--scale", "1", "--out", d3d]);
+    assert.equal(rD3.code, 0, rD3.err);
+    assert.match(rD3.out, /below: 3D depth/);
+    assert.doesNotMatch(rD3.out, /has no 3D depth buffer/);
+    const imD3 = decodePng(readFileSync(d3d));
+    assert.equal(imD3.h, 12 + 2 + 12, "color row + 2px gap + depth row");
+    // 2D overlay pixel at (1, 1) on the depth row (y = 14 + 1 = 15) is marked in amber (#e6a438)
+    assert.equal(imD3.get(1, 15), pack(0xe6, 0xa4, 0x38), "2D overlay pixel without depth renders in amber");
+    // Center of sphere (6, 6 -> y=20) has bright grayscale depth (nearest surface > far rim)
+    const cCenter = imD3.get(6, 20) >>> 24;
+    assert.ok(cCenter > 200, `nearest sphere center should be bright grayscale, got ${cCenter}`);
+    const rD2 = await run(["shot", fileA, "flat2d", "--depth", "--scale", "1", "--out", d2d]);
+    assert.equal(rD2.code, 0, rD2.err);
+    assert.match(rD2.out, /has no 3D depth buffer/);
+
+    // 4. shot --vs with multiple --at regions builds baseline once with side-by-side columns
+    const vsMulti = join(dir, "vs_multi.png");
+    const rVs = await run(["shot", fileB, "flat2d", "--vs", fileA, "--at", "1,1,4,4", "--at", "7,1,4,4", "--diff", "--scale", "1", "--out", vsMulti]);
+    assert.equal(rVs.code, 0, rVs.err);
+    assert.match(rVs.out, /columns: 1,1,4,4 \| 7,1,4,4/);
+    const imVs = decodePng(readFileSync(vsMulti));
+    assert.equal(imVs.w, 4 + 2 + 4, "two 4px --at columns separated by 2px gap");
+    assert.equal(imVs.h, 4 + 2 + 4 + 2 + 4, "was + now + diff rows");
+
+    // 5. describe on an animated asset emits compact FRAMES per-frame bounds and cx/delta-cx summary
+    const rDesc = await run(["describe", fileA, "long_mv", "--no-out"]);
+    assert.equal(rDesc.code, 0, rDesc.err);
+    assert.match(rDesc.out, /FRAMES \(3 frames, 300 ms;/);
+    assert.match(rDesc.out, /f0 \(100ms\): x 0-1, y 1-2 \(2x2\), cx=0\.5/);
+    assert.match(rDesc.out, /f1 \(100ms\): x 1-2, y 1-2 \(2x2\), cx=1\.5 \(\+1\.0\)/);
+    assert.match(rDesc.out, /f2 \(100ms\): x 2-3, y 1-2 \(2x2\), cx=2\.5 \(\+1\.0\)/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

@@ -25,6 +25,8 @@ export interface DescribeOpts {
   tile?: number;
   /** The asset at each frame of its loop, for motion (same placements in the same order). */
   frames?: BuildOut[];
+  /** Per-frame durations in ms matching `frames`, for the FRAMES motion summary. */
+  frameMs?: number[];
   /** What an earlier describe saw: CHANGES then says what is different now. */
   prev?: Snapshot;
   /** A line to print under the header (how the image was read). */
@@ -697,6 +699,31 @@ export function describe(name: string, b: BuildOut, pal: Palette, opts: Describe
       out.push("  first seen at (for --at x,y," + T + "," + T + "): " + first.slice(0, SYMBOLS.length).map(([x, y], i) => `${SYMBOLS[i]} ${x},${y}`).join("  "));
       out.push("");
     }
+  }
+
+  if (opts.frames && opts.frames.length > 1) {
+    const frs = opts.frames, ms = opts.frameMs;
+    const totMs = ms && ms.length === frs.length ? ms.reduce((a, c) => a + c, 0) : b.anim?.loop;
+    out.push(`FRAMES (${frs.length} frames${totMs ? `, ${totMs} ms` : ""}; opaque bounds and horizontal center of mass cx):`);
+    let prevCx: number | undefined;
+    for (let k = 0; k < Math.min(frs.length, 32); k++) {
+      const fimg = frs[k].img, fw = fimg.w, fh = fimg.h;
+      let x0 = fw, y0 = fh, x1 = -1, y1 = -1, sumX = 0, cnt = 0;
+      for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) {
+        if ((fimg.data[y * fw + x] & 255) >= 128) {
+          if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+          sumX += x; cnt++;
+        }
+      }
+      const dur = ms?.[k] !== undefined ? ` (${ms[k]}ms)` : "";
+      if (!cnt) { out.push(`  f${k}${dur}: empty`); prevCx = undefined; continue; }
+      const cx = sumX / cnt;
+      const dStr = prevCx !== undefined ? ` (${cx - prevCx >= 0 ? "+" : ""}${(cx - prevCx).toFixed(1)})` : "";
+      out.push(`  f${k}${dur}: x ${x0}-${x1}, y ${y0}-${y1} (${x1 - x0 + 1}x${y1 - y0 + 1}), cx=${cx.toFixed(1)}${dStr}`);
+      prevCx = cx;
+    }
+    if (frs.length > 32) out.push(`  …+${frs.length - 32} more frames`);
+    out.push("");
   }
 
   if (opts.at) {
