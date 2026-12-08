@@ -23,7 +23,8 @@ every command and flag.
    N columns, `--labels` adds left row labels on `--frames all` PNGs and uniform labelled cells on
    `--gif` grids, `--bg #hex` overrides the matte background (also on `build --share N --bg #hex`),
    and `--quiet` (`-q`) drops non-warning chatter. Also: `--frames 0,12,30`, `--at x,y,w,h`,
-   `--gif`, `--grey`, `--ref`, `--boxes`, `--sockets`. Exact pixels: `PXL ascii art.px.js <name...>`
+   `--gif` (`--hold` rests shorter clips), `--depth`, `--bands H`, `--grey`, `--ref`, `--boxes`,
+   `--sockets`. Exact pixels: `PXL ascii art.px.js <name...>`
    (`--trim`, `--anchor`, `--parts`, `--at x,y,w,h`). Scenes: `PXL describe art.px.js <scene>`
    (`--brief` when busy) prints positions, gaps, cover, contrast and motion as text — answer layout
    questions from it, not by eyeballing.
@@ -138,7 +139,7 @@ One line per area; `PXL help <name>` prints full details for any op or option.
 - **3D fields**: `sdf` (`frustum`, `planeAt`, `lathe`, `prism`, `orient`, `grow`, closed planes, `mat({ override: true })`) via
   `surface()` (`flat`, `clean`), `voxels()`, `mesh()`, `volume()`, `draw3d()`, `sdf.scatter` +
   `sdf.splats("file.ply")` + `splats({ cast })`, `decal()`, `world3d` + `make3d` + `expect3d`, scoped `look3d`,
-  `turnaround({ sockets, pivot })`, `rig3d` (`rig3d.joints()`, per-move `w`/`h`/`pivot`/`headings`,
+  `turnaround({ sockets, pivot })`, `rig3d` (`rig3d.joints()`, `.field()`, per-move `w`/`h`/`pivot`/`headings`,
   `shift`, `j.frustum()`, `j.union()`, `j.rod`/`j.smear` `{ over }`, `over: "depth"`, `views` `{ grid, on }` retouch), `export3d` (`PXL help "scenes 17"`).
 - **Procedural texture**: `hash`, `vnoise`, `fbm`, `fbmLoop`, `bayer`, `seamless` (`PXL help vnoise`).
 

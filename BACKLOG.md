@@ -1935,5 +1935,30 @@ See [docs/mounts-improvements.md](docs/mounts-improvements.md) and [docs/perf-no
   `strikeFrames` metadata, grounded `footDz` lift fix across all foot builders, automatic martial-arts V-slit staging in
   `drape()` so skirts/robes part cleanly during kicks and knees, 3D linear limb smears + solid ink-edged crescent ribbons
   in `fightDraw`, and synced 300/600 ms cadence with 0 `pxl check` warnings across all 8 tested body archetypes.
+- [x] **Wave 5 — CLI & motion/depth diagnostics (`2a8a9d9`)**: `pxl shot --gif --hold` (holds shorter clips on their
+  last frame in mixed-duration GIF grids, with a hint when omitted on non-divisible durations), `pxl shot --bands H`
+  (slices tall outputs or standalone PNGs into H-px horizontal strips `_bandN.png` at native resolution),
+  `pxl shot --depth` (depth-buffer visualization rows: white nearest → dark farthest, warm amber for 2D overlays/ink),
+  `pxl shot --vs` multi-`--at` column comparisons in one baseline build, and `pxl describe` `FRAMES` summary (`ms`,
+  opaque bbox, horizontal center of mass `cx`, and frame-to-frame `Δcx`).
+- [x] **Wave 6 — DSL, `rig3d`, & `kit.px.js` ergonomics (`bd8a29c`)**: actionable empty-color error on `c.px(..., "")`
+  suggesting `"."` (skip) or `"_"` (erase), `rig3d().field(pose?, heading?)` returning the frame's merged 3D `Sdf`
+  without ray-marching, `Img.depth` preserved through `copy()`/`flip()`/`sub()` (so `base`+`swap` and mirrored
+  `kit.character` assets keep full 3D depth for `shot --depth`), readable `_kf_<name>` internal rig names in
+  `kit.px.js`, `kit.thing(name, key, { aim?, hold?, hand? })` pose/aim showcase overrides across swords/spears/staffs,
+  `kit.fit.fight().flaws()` arm-stretch tolerance aligned with `reachOf()`, and native `j.rod(..., { behind, over })`
+  in `fightDraw` replacing `toUs` depth-offset hacks.
+
+## Open feedback items
+
+- [ ] **Wrapped decal per-heading `views` / 90° snap**: allow wrapped 3D decals (such as small 3×5 digits on vehicles
+  at 16 headings) to pick per-heading art (`views: { "0": a, "22": b, ... }`) or snap in-plane turn to 90° instead of
+  resampling tiny grids at 22.5°.
+- [ ] **Elliptical drop shadows on `of` shade layers**: optional `shadow: "ellipse"` / `blob: { wide, deep, right }` on
+  a `shade: true` layer `of` props so top-down figures can cast soft elliptical ground blobs instead of projected
+  silhouettes.
+- [ ] **Inline / lab part overrides in `lib/characters/kit.px.js`**: `kit.part(key, def)` or accepting inline part
+  objects directly in `kit.character()` specs so A/B part iteration doesn't require mutating internal kit tables.
+
 
 

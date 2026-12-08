@@ -792,6 +792,18 @@ anim("walk", { w: 32, h: 40, frames: 8, fps: 8, outline: "k" },
   before and after, not in the swing. A smear goes only on frames that move toward the strike: never
   on the wind-up (unless it already moves that way, as a kick's load does) or the recovery. Measured
   frame counts: §12.
+- **Unarmed & close-quarters strikes on `rig3d`** (learned calibrating KOF/Capcom normals in
+  `lib/characters/kit.px.js`'s 12 unarmed moves: `jab`, `punch`, `hook`, `uppercut`, `onetwo`,
+  `lowkick`, `frontkick`, `highkick`, `roundhouse`, `elbow`, `knee`, `headbutt`): coil *down and in*
+  on anticipation (dropping the center of gravity via `down` and coiling `twist`/`turn` while keeping
+  the standing foot planted — never translating `shift` backward on frame 0→1, which reads as a
+  recoil flinch; verify with `pxl describe`'s `FRAMES` `cx`/`Δcx` table). For kicks and knees worn
+  with robes or skirts, part the hem with a clean V-slit (`drape()`'s `slit`) so the kicking leg reads
+  sharply instead of pushing an indistinct lump. Draw sweeping motion ribbons via `j.rod(..., { behind })`
+  on the trailing half and `{ over: true }` only when the leading arc is on the camera-facing side of
+  the torso (falling back to `{ behind: true }` in `n`/`nw`/`ne` views so the character's back
+  occludes front-body swings). When comparing mixed-duration attack GIFs side by side, pass
+  `pxl shot --gif --hold` so shorter moves rest on their guard frame instead of restarting mid-loop.
 - **Squash and stretch keep the area:** 2 px flatter is about 2 px wider, and stiff parts don't
   deform. Squash in the anticipation (against the coming move) and hardest on contact, stretch on
   the fastest frames (the takeoff). A jump's takeoff frame carries most of the rise and the steps

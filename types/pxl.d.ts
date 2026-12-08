@@ -504,8 +504,8 @@ declare global {
   /** rig3d()'s body: figure(h, heads)'s lengths in px unless given; half the hips, the shoulders [forward, half the width, down]; the blocks' thickness. */
   interface PxBody { h?: number; heads?: number; hip?: number; torso?: number; neck?: number; thigh?: number; shin?: number; upper?: number; fore?: number; ankle?: number; hips?: number; shoulders?: PxV3;
     r?: { leg?: PxV3; arm?: PxV3; body?: [number, number]; head?: number; hand?: number; foot?: PxV3 } }
-  /** What rig3d() made: its anims' names, its headings, the joints of a pose at a heading and where a point lands (to draw by hand), its one size and pivot. */
-  interface PxRig3d { names: string[]; headings: string[]; joints(pose: PxPose, heading: number): PxJoints; screen(p: number[]): [number, number]; depth(p: number[]): number; w: number; h: number; pivot: [number, number] }
+  /** What rig3d() made: its anims' names, its headings, the joints and merged 3D distance field of a pose at a heading and where a point lands (to draw by hand), its one size and pivot. */
+  interface PxRig3d { names: string[]; headings: string[]; joints(pose: PxPose, heading: number): PxJoints; field(pose?: PxPose, heading?: number): PxSdf; screen(p: number[]): [number, number]; depth(p: number[]): number; w: number; h: number; pivot: [number, number] }
   /** What turnaround() made: its sprites' names and their headings, in order, their one size and pivot, those that are another's mirror. */
   interface PxTurnaround { names: string[]; headings: string[]; w: number; h: number; pivot: [number, number]; mirrored: string[] }
   /** A scene's rules (its expect): a and b a stamp's id or an asset placed once, b also a box [x, y, w, h]; gap the empty px between their pixels; while takes two rules; frames: the span of the loop it holds over. */
