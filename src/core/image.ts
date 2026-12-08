@@ -125,6 +125,7 @@ export class Img {
     if (this.meters) o.meters = this.meters;
     if (this.grounded) o.grounded = true;
     if (this.parts) o.parts = { ids: this.parts.ids.slice(), names: [...this.parts.names] };
+    if (this.depth) o.depth = this.depth.slice();
     if (this.boxes) o.boxes = moveBoxes(this.boxes, (x, y) => [x, y]);
     if (this.info) o.info = { ...this.info };
     if (this.figure) o.figure = [...this.figure];
@@ -239,6 +240,7 @@ export class Img {
         if (this.norm) Img.moveNorm(this.norm, j, o.normals(), y * this.w + x, fx ? -1 : 1, fy ? -1 : 1);
         if (this.emit) (o.emit ??= new Uint8Array(this.w * this.h))[y * this.w + x] = this.emit[j];
         if (this.parts) (o.parts ??= { ids: new Int32Array(this.w * this.h), names: [...this.parts.names] }).ids[y * this.w + x] = this.parts.ids[j];
+        if (this.depth) (o.depth ??= new Float32Array(this.w * this.h))[y * this.w + x] = this.depth[j];
       }
     this.movePivot(o, (x, y) => [fx ? this.w - x : x, fy ? this.h - y : y]);
     if (this.figureImg) o.figureImg = this.figureImg.flip(axis);
@@ -314,6 +316,7 @@ export class Img {
   sub(x: number, y: number, w: number, h: number): Img {
     const o = new Img(w, h);
     if (this.parts) o.parts = { ids: new Int32Array(w * h).fill(-1), names: [...this.parts.names] };
+    if (this.depth) o.depth = new Float32Array(w * h).fill(Infinity);
     for (let yy = 0; yy < h; yy++)
       for (let xx = 0; xx < w; xx++) {
         o.data[yy * w + xx] = this.get(x + xx, y + yy);
@@ -322,6 +325,7 @@ export class Img {
           if (this.norm) Img.moveNorm(this.norm, j, o.normals(), i);
           if (this.emit) (o.emit ??= new Uint8Array(w * h))[i] = this.emit[j];
           if (this.parts) o.parts!.ids[i] = this.parts.ids[j];
+          if (this.depth) o.depth![i] = this.depth[j];
         }
       }
     this.movePivot(o, (px, py) => [px - x, py - y]);

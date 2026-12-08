@@ -1423,6 +1423,14 @@ export class Project implements BuildCtx {
         const screen = (q: number[]): [number, number] => { const [px, py] = size().pivot; return [px + q[0], py - q[1] * SP - q[2] * CP]; };
         // (as drawn: a pose's roll turns them; parts() is given them upright, its fields turned after)
         const joints = (p: Pose, heading: number) => Object.assign(turned(jointsOf(B, p, heading)), { screen, depth });
+        const field = (p: Pose = {}, heading = 180) => {
+          try {
+            if (!isPlainObject(p)) throw new PxError("rig3d: field(pose, heading): pose is a pose object");
+            if (typeof heading !== "number" || !Number.isFinite(heading)) throw new PxError(`rig3d: field(pose, heading): heading is compass degrees, got ${JSON.stringify(heading)}`);
+            const j0 = Object.assign(jointsOf(B, p, heading), { screen, depth });
+            return o.parts ? partsOf((o.parts as (j: Joints, p: Pose) => unknown)(j0, p), j0).field : blocksOf(B, j0);
+          } catch (e) { throw wrap(e).within("rig3d.field", loc); }
+        };
         const view = { kind: "side" as const, pitch }, ink = typeof o.ink === "string" ? o.ink : typeof o.outline === "string" ? o.outline : this.pal.keys.has("k") ? "k" : "#000000";
         const look = this.look3d, light = o.light ?? look?.light ?? [0, -0.6, 0.75];
         // the east drawn as the west's mirror where the light comes from the picture's middle (as turnaround's)
@@ -1737,7 +1745,7 @@ export class Project implements BuildCtx {
           for (const [g, l] of groups) addGroup(g, l, loc, top);
         }
         this.figures.set(name, { body: B, moves: moves.map(({ m, frames, pose, heads }) => ({ m, frames, pose, heads })), loc, top, included: this.depth > 0 });
-        return { names, headings: H.map((hd) => hd.name), joints, screen, depth, get w() { return size().w; }, get h() { return size().h; }, get pivot() { return size().pivot; }, body: B };
+        return { names, headings: H.map((hd) => hd.name), joints, field, screen, depth, get w() { return size().w; }, get h() { return size().h; }, get pivot() { return size().pivot; }, body: B };
       } catch (e) { throw wrap(e).within("rig3d", loc); }
     };
     env.rig3d = Object.assign(rig3dFn, {

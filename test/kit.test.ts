@@ -484,3 +484,40 @@ test("unarmed & close-quarters combat arsenal (jab, punch, hook, uppercut, onetw
   }
   assert.deepEqual(bad, [], `unexpected unarmed poseFlaws: ${bad.join(", ")}`);
 });
+
+test("character kit Wave 6: readable rig names, kit.thing aim/hold/hand overrides, and kit.fit.fight reach alignment", () => {
+  const p = loadArt(INC + `
+kit.character("brawler", { body: "medium", outfit: "monk", moves: ["stand", "punch", "hook", "elbow"] })
+kit.character("brawler_alt", { body: "medium", outfit: "monk", colors: { torso: "navy" }, moves: ["stand", "punch", "hook", "elbow"] })
+kit.thing("sw_default", "sword", { dirs: ["s"] })
+kit.thing("sw_aimed", "sword", { dirs: ["s"], aim: [0, 1, 0.15] })
+kit.thing("sp_aimed", "spear", { dirs: ["s"], aim: [0, 1, 0.2] })
+kit.thing("qs_aimed", "quarterstaff", { dirs: ["s"], aim: [0, 1, 0.15], hand: [2, 6, -2] })
+const pf = kit.fit.fight("punch", { body: "medium", outfit: "monk" })
+const punchFlaws = []
+for (let i = 0; i < pf.frames; i++) punchFlaws.push(...pf.flaws(i, 90))
+sprite("flaws_ok", { w: 1, h: 1 }, (c) => { if (punchFlaws.length === 0) c.px(0, 0, "k") })
+`, "w6.px.js");
+
+  // 1. Readable internal rig name derived from first character name (shared by palette-swap sibling)
+  const figNames = [...p.figures.keys()];
+  assert.ok(figNames.some((k) => k.includes("_kf_brawler")), `expected readable _kf_brawler figure name, got ${figNames.join(", ")}`);
+  assert.ok(!figNames.some((k) => /_kf\d+$/.test(k)), `unexpected cryptic _kfN figure name in ${figNames.join(", ")}`);
+
+  // 2. kit.thing(..., { aim, hold, hand }) changes silhouette cleanly without NaN/empty output across sword, spear, quarterstaff
+  const swDef = p.image("sw_default_stand_s"), swAim = p.image("sw_aimed_stand_s");
+  const spAim = p.image("sp_aimed_stand_s"), qsAim = p.image("qs_aimed_stand_s");
+  const bDef = swDef.bounds(), bAim = swAim.bounds(), bSp = spAim.bounds(), bQs = qsAim.bounds();
+  assert.ok(bDef && bAim && bSp && bQs, "all kit.thing variants should render non-empty images");
+  assert.ok(bAim.w > bDef.w, `horizontal aim should widen sword silhouette (${bAim.w} vs ${bDef.w})`);
+  assert.ok(bSp.w > 10 && bQs.w > 10, `aimed spear (${bSp.w}px) and quarterstaff (${bQs.w}px) should render full width`);
+
+  // 3. kit.fit.fight("punch").flaws() aligns with reachOf() (zero false arm-stretched flaws on strike frames)
+  assert.ok((p.image("flaws_ok").get(0, 0) & 255) > 0, "punch strike frames should report 0 arm-stretch flaws");
+
+  // 4. Native { behind } / { over } combat ribbons render cleanly across front (s/w) and back (n) views
+  for (const name of ["brawler_hook_w", "brawler_hook_n", "brawler_elbow_w", "brawler_punch_w"]) {
+    const frs = p.frames(name);
+    assert.ok(frs.length >= 4 && frs.every((fr) => fr.img.bounds()), `${name} rendered all frames cleanly`);
+  }
+});

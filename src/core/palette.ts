@@ -204,7 +204,8 @@ export class Palette {
     if (spec === "." ) return null;
     if (spec === "_") return TRANSPARENT;
     if (typeof spec === "number") return spec >>> 0;
-    if (typeof spec !== "string" || spec === "") throw new PxError(`color must be a palette key or "#hex", got ${JSON.stringify(spec)}`);
+    if (spec === "") throw new PxError(`color key cannot be empty "" — use "." to skip or "_" to erase to transparent`);
+    if (typeof spec !== "string") throw new PxError(`color must be a palette key or "#hex", got ${JSON.stringify(spec)}`);
     if (spec.startsWith("#")) {
       const c = parseHex(spec);
       if (c === undefined) throw new PxError(`bad color '${spec}'`);

@@ -503,6 +503,7 @@ sprite("dim_check", { w: 1, h: 1 }, (c) => { if (R.w > 0 && R.h > 0 && R.pivot.l
   assert.equal(e.h, s.h);
   assert.ok(s.parts && s.parts.names.includes("body"), "swap variant preserves 3D parts");
   assert.ok(e.parts && e.parts.names.includes("body"), "mirrored swap variant preserves 3D parts");
+  assert.ok(s.depth && e.depth, "swap and mirrored variants preserve 3D depth");
   assert.equal(p.image("dim_check").get(0, 0), p.pal.keys.get("g"), "lazy R.w/R.h/R.pivot getters resolve");
 });
 
@@ -740,4 +741,24 @@ rig3d("fr", {
   assert.ok([...frIm.data].filter((c) => c === pFr.pal.resolve("r")).length > 5, "j.frustum paint receives h near top end");
   assert.ok([...frIm.data].filter((c) => c === pFr.pal.resolve("g")).length > 5, "j.frustum paint receives h near bottom end");
   assert.ok([...frIm.data].filter((c) => c === pFr.pal.resolve("w")).length > 5, "j.frustum renders solid limb/greave");
+
+  // 7. rig3d().field(pose, heading) returns the frame's merged 3D Sdf (parts or blocks, roll applied) without ray-marching
+  const pField = loadSource(`${PAL}
+const R = rig3d("rf", {
+  w: 32, h: 40, pivot: [16, 38], headings: ["s"], ink: "k",
+  parts: (j) => ({ body: j.limb(j.pelvis, j.chest, 3.5, 4, "g"), head: j.ball(j.head, 4, "w") }),
+  moves: { a: { frames: 1, pose: () => ({}) } }
+});
+const RB = rig3d("rb", { headings: ["s"], ink: "k", blocks: true, moves: { a: { frames: 1, pose: () => ({}) } } });
+const fPart = R.field({}, 180), jPart = R.joints({}, 180);
+const fRoll = R.field({ roll: 90 }, 180), jRoll = R.joints({ roll: 90 }, 180);
+const fBlk = RB.field({}, 180), jBlk = RB.joints({}, 180);
+sprite("f_ok", { w: 1, h: 1 }, (c) => {
+  const okPart = fPart.kind === "distance" && fPart.dist(jPart.chest) < 0 && fPart.dist([100, 100, 100]) > 50;
+  const okRoll = fRoll.kind === "distance" && fRoll.dist(jRoll.head) < 0 && fRoll.dist(jPart.head) > 1;
+  const okBlk = fBlk.kind === "distance" && fBlk.dist(jBlk.head) < 0 && fBlk.dist([100, 100, 100]) > 50;
+  if (okPart && okRoll && okBlk) c.px(0, 0, "g");
+});`, "rf.px.js");
+  assert.equal(keys(pField, "f_ok"), "g", "rig3d().field() returns accurate 3D SDF for parts, rolled poses, and blocks");
+  assert.match(failure(`${PAL} const R = rig3d("rf2", { headings: ["s"], blocks: true, moves: { a: { frames: 1, pose: () => ({}) } } }); R.field({}, "bad")`).message, /heading is compass degrees/);
 });

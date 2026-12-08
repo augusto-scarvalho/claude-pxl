@@ -1213,4 +1213,7 @@ sprite("sdens", { w: 4, h: 1 }, rect(0, 0, 4, 1, "r"), light(undefined, 1, (x) =
     writeFileSync(mainF, `pal({ g: "#33aa33", r: "#cc3333" })\ninclude("./k.px.js", { as: "kit" })\nconst TOP_PRE = own()\nsprite("ok", { w: 1, h: 1 }, (c) => { if (KIT_PRE === "kit." && KIT_PRE2 === "kit." && TOP_PRE === "" && own.prefix === "") c.px(0, 0, "g") })`);
     assert.equal(keys(loadProject(mainF), "ok"), "g");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  // 5. Empty color key "" gives an actionable hint mentioning "." and "_"
+  assert.match(failure(PAL + `sprite("bad_empty", { w: 2, h: 2 }, (c) => c.px(0, 0, ""))`, "bad_empty").message, /cannot be empty.*"\.".*"_"/);
 });
