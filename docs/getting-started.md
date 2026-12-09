@@ -26,13 +26,13 @@ animation and a scene, then shows where each command fits. For the full API see
 You need Node 22.18 or newer (`node -v`). pxl has no runtime dependencies and no build step.
 
 ```sh
-git clone --depth 1 https://github.com/augusto-scarvalho/claude-pxl.git
-cd claude-pxl
+git clone --depth 1 https://github.com/augusto-scarvalho/tare.tools.pxl.git
+cd tare.tools.pxl
 node bin/pxl.js            # prints every command and its options
 ```
 
 Below, `pxl` means `node bin/pxl.js` in the clone (or `node <path to the clone>/bin/pxl.js` from
-anywhere). Without cloning, `npx github:augusto-scarvalho/claude-pxl <command>` runs the same CLI.
+anywhere). Without cloning, `npx github:augusto-scarvalho/tare.tools.pxl <command>` runs the same CLI.
 
 Reading videos, JPEG or WebP (only `pxl study`, `pxl shot` and `pxl compare` do) needs `ffmpeg` on your PATH. PNG
 and GIF need nothing. Converting or inspecting `.blend` files (`pxl blender`, `pxl shot`, `pxl study`) needs Blender on your PATH.

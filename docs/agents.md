@@ -60,9 +60,9 @@ The order that has worked over this fork's rounds, each step with its section be
 
 ```sh
 # for all your projects
-git clone --depth 1 https://github.com/augusto-scarvalho/claude-pxl.git ~/.claude/skills/pxl-pixel-art
+git clone --depth 1 https://github.com/augusto-scarvalho/tare.tools.pxl.git ~/.claude/skills/pxl-pixel-art
 # or for one project only
-git clone --depth 1 https://github.com/augusto-scarvalho/claude-pxl.git .claude/skills/pxl-pixel-art
+git clone --depth 1 https://github.com/augusto-scarvalho/tare.tools.pxl.git .claude/skills/pxl-pixel-art
 ```
 
 `--depth 1` leaves out the history (every past version of the gallery's GIFs, several times the

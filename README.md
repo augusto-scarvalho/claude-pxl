@@ -38,19 +38,19 @@ Every image above was rendered deterministically from a `.px.js` file in [`examp
 **Claude Code**
 
 ```sh
-git clone --depth 1 https://github.com/augusto-scarvalho/claude-pxl.git ~/.claude/skills/pxl-pixel-art
+git clone --depth 1 https://github.com/augusto-scarvalho/tare.tools.pxl.git ~/.claude/skills/pxl-pixel-art
 ```
 
 **Codex CLI**
 
 ```sh
-git clone --depth 1 https://github.com/augusto-scarvalho/claude-pxl.git ~/.codex/skills/pxl-pixel-art
+git clone --depth 1 https://github.com/augusto-scarvalho/tare.tools.pxl.git ~/.codex/skills/pxl-pixel-art
 ```
 
 **Antigravity (`agy`)** — clone anywhere and add it to `~/.gemini/config/skills.json`:
 
 ```json
-{ "entries": [{ "path": "/path/to/parent-folder", "include_only": ["claude-pxl"] }] }
+{ "entries": [{ "path": "/path/to/parent-folder", "include_only": ["tare.tools.pxl"] }] }
 ```
 
 **MCP (Claude Desktop, Cursor, or any MCP client)** — `pxl mcp` exposes 5 compact tools over stdio (~820 schema tokens):
@@ -60,7 +60,7 @@ git clone --depth 1 https://github.com/augusto-scarvalho/claude-pxl.git ~/.codex
   "mcpServers": {
     "pxl": {
       "command": "node",
-      "args": ["/path/to/claude-pxl/bin/pxl.js", "mcp"]
+      "args": ["/path/to/tare.tools.pxl/bin/pxl.js", "mcp"]
     }
   }
 }
@@ -239,7 +239,7 @@ sprite("slime_red", { base: "slime", swap: { g: "r", G: "R" } })
 sheet("chars", ["slime*"], { pad: 1 })
 ```
 
-Run commands directly with `node bin/pxl.js` (or `npx github:augusto-scarvalho/claude-pxl`):
+Run commands directly with `node bin/pxl.js` (or `npx github:augusto-scarvalho/tare.tools.pxl`):
 
 ```sh
 node bin/pxl.js                         # print all 17 commands and options

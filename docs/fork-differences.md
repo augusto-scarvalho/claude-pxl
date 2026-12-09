@@ -1,10 +1,10 @@
 # Fork differences
 
-This fork, [augusto-scarvalho/claude-pxl](https://github.com/augusto-scarvalho/claude-pxl), is
+This fork, [augusto-scarvalho/tare.tools.pxl](https://github.com/augusto-scarvalho/tare.tools.pxl), is
 **640+ commits ahead** of the original, [crsolver/claude-pxl](https://github.com/crsolver/claude-pxl),
 and none behind. The work spans October 16 – December 2026. Everything the original does still
 works; this page lists what the fork adds. Every commit is in
-[the comparison on GitHub](https://github.com/crsolver/claude-pxl/compare/main...augusto-scarvalho:claude-pxl:main).
+[the comparison on GitHub](https://github.com/crsolver/claude-pxl/compare/main...augusto-scarvalho:tare.tools.pxl:main).
 
 ## Contents
 
