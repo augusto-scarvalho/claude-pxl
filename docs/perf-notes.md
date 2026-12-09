@@ -357,6 +357,24 @@ End-to-end CLI & pass benchmarks on desktop (i7-13700K, `--no-cache --profile`, 
 | `graveyard_3d` `MIST_3D` `volume()` (128×117×11, 123k rays) | 52–58 ms | **2.77 ms** (20.9×) | **9.11 ms** (5.7×) | 100.000% tone match |
 | `haldor_fighter` 32f sweep batch (279k rays, 1t / 6t) | 1500 / 1046 ms | **45.5 ms** (33.0× / 23.0×) | **102.6 ms** (14.7× / 9.9×) | 99.999% hit, 0.32°, 99.78% px |
 
+### Extreme stress-test matrix (brand-new complex scenes, `--no-cache --no-preview --profile`, 2026-12)
+
+Four synthetic-free, full-composition scenes built specifically to stress every GPU pipeline at extreme pixel, ray, lamp,
+and splat counts (comparing cold CPU vs RTX 5070 Ti vs RTX 3090, including full animated GIF export):
+
+| extreme scene (cold build + GIF) | CPU (i7-13700K) | RTX 5070 Ti (Vulkan) | RTX 3090 (Vulkan) | speedup (profile / wall) | parity (CPU vs 5070 Ti) | peak RAM (CPU / 5070 Ti) |
+|---|---:|---:|---:|---:|---|---:|
+| HD-2D Citadel (`1920×1080 × 24f` = 50M px, procedural `M.texture`, 12 lamps, 90 sprites, 5-level UnrealBloom + DoF, 9.6 MB GIF) | 30.0 s / 30.24 s wall | **1.8 s** / 2.74 s wall (`mesh` 514 ms, `post` 88 ms 25 VRAM-chained, `gif` 973 ms) | **1.9 s** / 2.87 s wall (`mesh` 522 ms, `post` 102 ms, `gif` 1.00 s) | **16.7×** / **11.0×** | 99.35% ≤1 LSB, **99.992% ≤2 LSB** (`MAE=0.006`) | 835 MB / **819 MB** |
+| 3D Sanctuary (`640×360 × 24f`, 3.47M SDF rays + self-shadow + 3-tap AO + cast shadows + **50 3D `volume()`** passes + bloom) | 26.2 s / 26.41 s wall | **4.2 s** / 4.92 s wall (`sdf` 288 ms, `vol` 75 ms, `mesh` 170 ms) | **3.9 s** / 4.63 s wall (`sdf` 654 ms, `vol` 119 ms, `mesh` 252 ms) | **6.2–6.7×** / **5.4–5.7×** | 99.61% ≤1 LSB (`MAE=0.025`), **100% bit-exact** 5070↔3090 | **368 MB** / 669 MB |
+| 2D HD Cyber Bazaar (`1280×720 × 16f`, `lighting(cell:4, smooth)` + full-res normal maps + 22 dynamic lamps + `glow(r:22)` + bloom) | 15.2 s / 15.42 s wall | **4.0 s** / 4.76 s wall (`lighting` 135 ms, `glow` 95 ms, `post` 41 ms, `gif` 493 ms) | **4.1 s** / 4.89 s wall (`lighting` 155 ms, `glow` 143 ms, `post` 63 ms, `gif` 617 ms) | **3.8×** / **3.2×** | 99.997% exact, **100.000% ≤1 LSB** (`maxCh=1`) | **828 MB** / 896 MB |
+| Prismatic Spire + Automaton (**33,097 multi-mat 3DGS splats** `640×640 × 16f` + 64 batched SDF turnaround poses) | 13.0 s / 13.18 s wall | **3.6 s** / 4.53 s wall (`splats` 151 ms = **8.9 ms/f**, `sdf` 75 ms) | **3.8 s** / 4.77 s wall (`splats` 192 ms, `sdf` 300 ms) | **3.6×** / **2.9×** | **100.000% bit-exact** splats (`maxCh=0`); **99.96%** turnaround | **258 MB** / 485 MB |
+| **Total (all 4 extreme scenes)** | **84.4 s** / **85.25 s wall** | **13.6 s** / **16.95 s wall** | **13.7 s** / **17.16 s wall** | **6.2×** / **5.0×** | 4/5 outputs **100% bit-exact** 5070↔3090 | 258–835 MB / 485–896 MB |
+
+Key takeaways from the extreme profiles:
+- **Where GPU saturates end-to-end (10–17×):** 1080p HD-2D multi-frame pipelines (`mesh` + `SunMap` + baked `M.texture` + VRAM-chained `post` + GPU/Rust GIF) leave only ~230 ms of JS overhead across 24 frames of 1080p (50M px).
+- **Remaining CPU/JS Amdahl ceilings:** post-hit SDF/volume shading (`drawTraced` 1.3 s, `drawVolume` JS compositing 339 ms on 24f), JS splat projection/sorting/tile-binning (1.7 s across 562k splat instances, while GPU EWA raster takes 151 ms vs 10.1 s CPU = ~67× kernel speedup), and 2D `lighting()` Dijkstra `spread()` on the CPU (**setting `cell: 1` on the 1280×720 × 16f 22-lamp scene spent 26.4 s in CPU Dijkstra alone — 34.2 s total — whereas `cell: 4` with `smooth: true` kept identical full-res normal-map relief and dropped the build to 4.76 s**).
+- **Fixed GPU cost & hardware tradeoff:** adapter init takes ~410–720 ms once per process (cached shader compile 19–30 ms) and adds ~230–300 MB RSS on lighter scenes; keep small 2D sprites on CPU and use `pxl serve --gpu` to amortize init across reloads. On pure SDF compute, Blackwell (RTX 5070 Ti) ran **2.3×–4.0×** faster than Ampere (RTX 3090), while bandwidth/GIF-bound 1080p scenes tied.
+
 Note on WGSL portability: Naga 24 / Vulkan NVIDIA lowers `u32(((a % m) + m) % m)` on negative `i32` `a` with non-power-of-2
 `m` as unsigned `u32(a) % u32(m)`. All tiled texture and dithering shaders use float Euclidean modulo (`pos_mod_f`) or
 unsigned bitmasks (`& 3u`) instead of signed `%`.

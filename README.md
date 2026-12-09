@@ -508,7 +508,9 @@ pxl --gpu-list                                       # inspect detected GPU adap
 
 How long each takes, and what makes a run check everything again: [Tests](docs/agents.md#tests).
 Optional GPU acceleration (`--gpu`, `PXL_GPU=1`, `serve --gpu`, `@pxl/gpu-*` prebuilds) is strictly opt-in
-and falls back cleanly to CPU on machines without a hardware GPU (`pxl help gpu`).
+and falls back cleanly to CPU on machines without a hardware GPU — measured at **up to 16.7×** faster on
+1080p HD-2D multi-frame builds and **3.6–6.7×** on heavy 3D SDF, volume, normal-mapped lighting, and 3DGS
+splat scenes ([performance notes](docs/perf-notes.md#optional-gpu-acceleration-with-rust-wgpu-2026-12), `pxl help gpu`).
 
 ```
 src/core/     engine, no Node APIs: image, palette + ramps, canvas ops, build, trace, project, study

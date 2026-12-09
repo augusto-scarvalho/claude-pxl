@@ -170,9 +170,14 @@ material: `glow(kit.mats.lamp, { r: 5 })` takes its ramp.
 - Doors, windows and holes in floors are just gaps in the `solid` layer. Light flows through them.
 - Too dark? Raise the lamp's `r` before `power`. Light reaching too far into the ground? Raise `block`
   (0.5–0.6). Want more Terraria-style glow through dirt? Lower it (0.25–0.3).
-- `cell: 2, smooth: true` for a scene: light that fades instead of stepping in blocks (the snowy
-  cabin, `examples/lighting.px.js`); `cell: 1` for a small sprite or a close-up; 4–8 only for a blocky
-  light on purpose (Terraria's).
+- `cell: 2, smooth: true` for a typical scene: light that fades instead of stepping in blocks (the
+  snowy cabin, `examples/lighting.px.js`); `cell: 1` for a small sprite or a close-up; `4`–`8` only
+  for a blocky light on purpose (Terraria's) — or **with `smooth: true` on large HD scenes**
+  (`≥ 640 px` wide with many lamps): 2D shadow propagation (Dijkstra) runs on the CPU over `cell`
+  tiles while full-resolution sampling and normal-map `relief` still run pixel-by-pixel (and on the
+  GPU with `--gpu`), so `cell: 2`–`4` with `smooth: true` keeps crisp normal detail at a fraction of
+  the propagation cost (on a 1280×720 × 16f 22-lamp benchmark, `cell: 1` → `cell: 4` cut build time
+  from 34.2 s to 4.8 s with visually identical output).
 - Three lights on a sprite (Saint11): a warm key that makes the bright side, a hard terminator and the
   specular; a weak fill on the other side lifting the shadow one step; a rim, only a 1 px line in a
   cool color on the far edge (a `relight` of its own, or a lamp of another color behind). Light from

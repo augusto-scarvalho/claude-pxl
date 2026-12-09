@@ -1277,6 +1277,9 @@ shadows, 64-entry bytecode LRU, and multi-pose/multi-frame/multi-part batching a
   `sdf.field()` falls back to CPU; `--profile --gpu` prints the exact fallback reason).
 - Chain `mesh()` directly into `post()` without mutating pixels between them (`setPx`/`blit` invalidates VRAM
   residency and forces a CPU→GPU upload). Procedural `M.texture(bx, by)` callbacks are auto-baked on GPU and stay fast.
+- In large 2D `lighting()` scenes (`≥ 640 px` wide with many lamps), use `cell: 2`–`4` with `smooth: true` rather than
+  `cell: 1`: 2D Dijkstra light propagation runs on the CPU, while full-resolution sampling and normal-map `relief` run
+  on the GPU (`cell: 1` → `4` cut a 1280×720 × 16f 22-lamp scene from 34.2 s to 4.8 s with identical normal detail).
 - **Keep cache mode consistent in a session:** GPU builds and traces use isolated cache keys (`gpu:wgpu-v1`) so they
   never mix with CPU golden caches. Mixing CPU `shot` and `--gpu` `check` misses the disk cache; pick one mode per
   heavy session.
