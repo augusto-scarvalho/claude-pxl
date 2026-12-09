@@ -387,6 +387,7 @@ pub fn shutdown_gpu() -> Result<(), String> {
     drop(ctx);
   }
   crate::passes::reset_scratch();
+  crate::gif::reset_scratch();
   Ok(())
 }
 

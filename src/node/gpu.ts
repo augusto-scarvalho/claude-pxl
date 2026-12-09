@@ -18,6 +18,7 @@ import { gpuSplats } from "../core/splats.ts";
 import { type GpuMarchResult, spread } from "../core/surface.ts";
 import { gpuVolume } from "../core/volume.ts";
 import { type MeshNativeAddon, runDrawMeshGpu } from "./mesh-gpu.ts";
+import { gpuGif } from "./gif.ts";
 import { SdfBatchBuilder } from "./sdf-gpu.ts";
 import { DIR, gpuTag } from "./store.ts";
 
@@ -109,6 +110,14 @@ interface NativeAddon extends MeshNativeAddon {
     tilesY: number,
     numMats: number,
   ): void;
+  encodeGifGpu(
+    frames: Uint32Array[],
+    widths: number[],
+    heights: number[],
+    ms: number[],
+    scale: number,
+    palette: number[] | null,
+  ): { data: Buffer; palette: number[]; unique: number };
 }
 
 export interface GpuStatus {
@@ -142,6 +151,9 @@ export const gpuStats = {
   glowMs: 0,
   splatsCalls: 0,
   splatsMs: 0,
+  gifCalls: 0,
+  gifFrames: 0,
+  gifMs: 0,
   volumeCalls: 0,
   volumeMs: 0,
   sdfCalls: 0,
@@ -261,6 +273,28 @@ export function probeGpuF64(): { supported: boolean; detail: string } | undefine
     return addon.probeF64();
   } catch (err) {
     return { supported: false, detail: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Enumerate all visible GPU adapters without initializing a device (for `pxl --gpu-list`). */
+export function listGpuAdapters(): {
+  path?: string;
+  adapters: ReturnType<NativeAddon["listAdapters"]>;
+  error?: string;
+} {
+  const path = addonPath();
+  if (!path) {
+    const pkg = platformGpuPackages()[0];
+    return {
+      adapters: [],
+      error: `GPU addon not found (install optional ${pkg} or run \`npm run build:gpu\` with a Rust toolchain)`,
+    };
+  }
+  try {
+    const native = addon ?? (createRequire(import.meta.url)(path) as NativeAddon);
+    return { path, adapters: native.listAdapters() };
+  } catch (err) {
+    return { path, adapters: [], error: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -606,6 +640,27 @@ function installHooks(native: NativeAddon): void {
     }
   };
 
+  gpuGif.encode = (frames, opts) => {
+    const t0 = performance.now();
+    try {
+      const scale = Math.max(1, Math.floor(opts.scale ?? 1));
+      const bufs = frames.map((f) => f.img.data);
+      const widths = frames.map((f) => f.img.w);
+      const heights = frames.map((f) => f.img.h);
+      const ms = frames.map((f) => f.ms);
+      const pal = opts.palette ?? null;
+      const res = native.encodeGifGpu(bufs, widths, heights, ms, scale, pal);
+      opts.onInfo?.({ frames: frames.length, unique: res.unique });
+      opts.onPalette?.(res.palette);
+      gpuStats.gifCalls++;
+      gpuStats.gifFrames += frames.length;
+      gpuStats.gifMs += performance.now() - t0;
+      return res.data;
+    } catch {
+      return undefined;
+    }
+  };
+
   gpuVolume.eval = (a) => {
     const t0 = performance.now();
     try {
@@ -842,6 +897,7 @@ function uninstallHooks(): void {
   gpuLighting.apply = undefined;
   gpuGlow.apply = undefined;
   gpuSplats.raster = undefined;
+  gpuGif.encode = undefined;
   gpuVolume.eval = undefined;
   spread.gpu = undefined;
   spread.gpuBatch = undefined;
@@ -915,6 +971,9 @@ export function enableGpu(opts: {
       glowMs: 0,
       splatsCalls: 0,
       splatsMs: 0,
+      gifCalls: 0,
+      gifFrames: 0,
+      gifMs: 0,
       volumeCalls: 0,
       volumeMs: 0,
       sdfCalls: 0,
@@ -985,6 +1044,7 @@ export function gpuSaid(): string {
   if (gpuStats.lightCalls) parts.push(`lighting ${gpuStats.lightCalls} (${fmt(gpuStats.lightMs)})`);
   if (gpuStats.glowCalls) parts.push(`glow ${gpuStats.glowCalls} (${fmt(gpuStats.glowMs)})`);
   if (gpuStats.splatsCalls) parts.push(`splats ${gpuStats.splatsCalls} (${fmt(gpuStats.splatsMs)})`);
+  if (gpuStats.gifCalls) parts.push(`gif ${gpuStats.gifCalls} / ${gpuStats.gifFrames}f (${fmt(gpuStats.gifMs)})`);
   if (gpuStats.volumeCalls) parts.push(`volume ${gpuStats.volumeCalls} (${fmt(gpuStats.volumeMs)})`);
   if (gpuStats.sdfCalls) {
     const batchNote = gpuStats.sdfBatches ? ` (${gpuStats.sdfBatches} batch${gpuStats.sdfBatches === 1 ? "" : "es"} / ${gpuStats.sdfBatchItems} traces)` : "";

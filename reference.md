@@ -1237,17 +1237,18 @@ deleting `pxl-threads.json` starts over.
 **Optional GPU acceleration (`--gpu`).** Opt-in Rust `wgpu` native addon (`native/pxl-gpu/`, built locally with
 `npm run build:gpu` or auto-discovered from optional `@pxl/gpu-<platform>-<arch>` prebuild packages built via
 `npm run pack:gpu`; zero native dependency required by default). Passing `--gpu` (or `--gpu-adapter <name>`, or
-setting `PXL_GPU=1` / `PXL_GPU=<adapter>`) accelerates HD-2D `mesh()` (with direct VRAM-resident chaining into
-`post()`), `post()` (images ≥ 256×256), `Img.scale()` (≥ 262k output px), `lighting()` (per-pixel sampling and normal-map
-`relief`), `glow()` (circular gather and screen blend), `splats()` (16×16 tile-binned 3DGS ellipses), `volume()`
-(3D density grid, self-shadow and ray integration), and `surface()` SDF traces (analytical primitives + `rig3d`
-`j.sweep()` via 2D LUTs, GPU self-shadow `blocks()`, 3-tap `ao()`, ground cast shadows, static bytecode LRU caching,
-and multi-pose/multi-frame/multi-part batching across `rig3d` and `world3d`). Compiled Vulkan pipelines are cached on
-disk beside `pxl-threads.json` (~18 ms warm compile), and `pxl serve --gpu` keeps the GPU context warm across live
-reloads. Unsupported callbacks (custom non-sweep `sdf.field()` or JS `mesh` material `texture` functions), tiny surfaces,
-or machines without the addon fall back cleanly to CPU. GPU builds and traces are stored under isolated cache keys
-(`gpu:wgpu-v1`) so they never mix with CPU caches, and `--gpu` runs on the main thread (skipping CPU build workers
-unless `PXL_WORKERS=N` is set).
+setting `PXL_GPU=1` / `PXL_GPU=<adapter>`) accelerates HD-2D `mesh()` (including GPU `SunMap` shadow rasterization,
+baked procedural `M.texture` callbacks, and direct VRAM-resident chaining into `post()`), `post()` (images ≥ 256×256),
+`Img.scale()` (≥ 262k output px), `lighting()` (per-pixel sampling and normal-map `relief`), `glow()` (circular gather
+and screen blend), `splats()` (16×16 tile-binned 3DGS ellipses), `volume()` (3D density grid, self-shadow and ray
+integration), byte-identical GIF encoding (GPU k-means & nearest-palette indexing + Rust scan/deltas/LZW), and
+`surface()` SDF traces (analytical primitives + `rig3d` `j.sweep()` via 2D LUTs, GPU self-shadow `blocks()`, 3-tap
+`ao()`, ground cast shadows, static bytecode LRU caching, and multi-pose/multi-frame/multi-part batching across `rig3d`
+and `world3d`). Passing `--gpu-list` prints all detected GPU adapters and exits. Compiled Vulkan pipelines are cached on
+disk beside `pxl-threads.json` (~20 ms warm compile), and `pxl serve --gpu` keeps the GPU context warm across live
+reloads. Unsupported callbacks (custom non-sweep `sdf.field()`), tiny surfaces, or machines without the addon fall back
+cleanly to CPU. GPU builds and traces are stored under isolated cache keys (`gpu:wgpu-v1`) so they never mix with CPU
+caches, and `--gpu` runs on the main thread (skipping CPU build workers unless `PXL_WORKERS=N` is set).
 
 **What `build --profile` says** of them: how many threads marched and why; how many workers and why, and what the
 file's log holds (how many commands, on how many workers, what each read); the traced fields not kept, a function in

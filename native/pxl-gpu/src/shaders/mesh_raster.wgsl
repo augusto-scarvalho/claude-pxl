@@ -266,3 +266,164 @@ fn mesh_raster_faces(
     }
   }
 }
+
+// ================================================================
+// Entry 3: Wave 15B — GPU SunMap 16x16 tile-binned rasterizer
+// Rasterizes face triangles (solid or alpha-holed) + opaque/veil sprite quads
+// directly into the VRAM `sun_lamps` buffer before `mesh_shade_faces`.
+// ================================================================
+struct SunRasterUni {
+  sun_w: u32,
+  sun_h: u32,
+  tiles_x: u32,
+  tiles_y: u32,
+  sun_who_off: u32,
+  sun_vd_off: u32,
+  sun_va_off: u32,
+  has_veil: u32,
+}
+
+// 128 bytes (32 u32s)
+struct SunTriDesc {
+  // Row 0
+  who_id: i32,
+  // bits 0..1: mode (0=solid face, 1=holed face, 2=opaque sprite, 3=veil sprite)
+  // bit 2: sprite tri1 (tl,br,bl) vs tri0 (tl,tr,br)
+  // bits 4..5: ua, bits 6..7: va
+  mode_flags: u32,
+  tex_off: u32,
+  tex_wh: u32, // low 16: w, high 16: h
+  // Row 1
+  xa: i32,
+  xb: i32,
+  ya: i32,
+  yb: i32,
+  // Row 2
+  ax: f32,
+  ay: f32,
+  az: f32,
+  bz: f32,
+  // Row 3
+  dz: f32,
+  d1x: f32,
+  d1y: f32,
+  d2x: f32,
+  // Row 4
+  d2y: f32,
+  veil: f32,
+  su: f32,
+  sv: f32,
+  // Row 5
+  a_wx: f32,
+  a_wy: f32,
+  a_wz: f32,
+  u0_f: f32,
+  // Row 6
+  b_wx: f32,
+  b_wy: f32,
+  b_wz: f32,
+  v0_f: f32,
+  // Row 7
+  d_wx: f32,
+  d_wy: f32,
+  d_wz: f32,
+  _p0: f32,
+}
+
+@group(0) @binding(0) var<uniform> u_sr: SunRasterUni;
+@group(0) @binding(1) var<storage, read> sr_tris: array<SunTriDesc>;
+@group(0) @binding(2) var<storage, read> sr_tiles: array<u32>;
+@group(0) @binding(3) var<storage, read> sr_tex_ramps: array<u32>;
+@group(0) @binding(4) var<storage, read> sr_sp_atlas: array<u32>;
+@group(0) @binding(5) var<storage, read_write> sr_sun_lamps: array<u32>;
+
+@compute @workgroup_size(16, 16, 1)
+fn sun_raster(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let x = gid.x;
+  let y = gid.y;
+  if (x >= u_sr.sun_w || y >= u_sr.sun_h) { return; }
+
+  let tx = x >> 4u;
+  let ty = y >> 4u;
+  let tile_id = ty * u_sr.tiles_x + tx;
+  let num_tiles = u_sr.tiles_x * u_sr.tiles_y;
+  let start = sr_tiles[tile_id];
+  let end = sr_tiles[tile_id + 1u];
+  let list_base = num_tiles + 1u;
+
+  var best_z: f32 = 1e37;
+  var best_who: i32 = -1;
+  var best_vz: f32 = 1e37;
+  var best_va: f32 = 0.0;
+
+  let xi = i32(x);
+  let yi = i32(y);
+  let px = f32(x) + 0.5;
+  let py = f32(y) + 0.5;
+
+  for (var idx_p = start; idx_p < end; idx_p = idx_p + 1u) {
+    let ti = sr_tiles[list_base + idx_p];
+    let tr = sr_tris[ti];
+    if (xi < tr.xa || xi > tr.xb || yi < tr.ya || yi > tr.yb) { continue; }
+
+    let dx = px - tr.ax;
+    let dy = py - tr.ay;
+    let w1 = tr.d1y * dy + tr.d1x * dx;
+    let w2 = tr.d2y * dy + tr.d2x * dx;
+    let w0 = 1.0 - w1 - w2;
+    if (w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4) { continue; }
+
+    let z = w0 * tr.az + w1 * tr.bz + w2 * tr.dz;
+    let mode = tr.mode_flags & 3u;
+    if (mode != 3u && z >= best_z) { continue; }
+
+    if (mode == 0u) {
+      best_z = z;
+      best_who = tr.who_id;
+    } else if (mode == 1u) {
+      let X = w0 * tr.a_wx + w1 * tr.b_wx + w2 * tr.d_wx;
+      let Y = w0 * tr.a_wy + w1 * tr.b_wy + w2 * tr.d_wy;
+      let Z = w0 * tr.a_wz + w1 * tr.b_wz + w2 * tr.d_wz;
+      let ua = (tr.mode_flags >> 4u) & 3u;
+      let va = (tr.mode_flags >> 6u) & 3u;
+      let pu = select(select(Z, Y, ua == 1u), X, ua == 0u);
+      let pv = select(select(Z, Y, va == 1u), X, va == 0u);
+      let tu = (pu - tr.u0_f) * tr.su + 1e-6;
+      let tv = (-pv - tr.v0_f) * tr.sv + 1e-6;
+      let tw = tr.tex_wh & 0xFFFFu;
+      let th = tr.tex_wh >> 16u;
+      let q = pos_mod_f(tv, th) * tw + pos_mod_f(tu, tw);
+      if ((sr_tex_ramps[tr.tex_off + q] & 255u) < 128u) { continue; }
+      best_z = z;
+      best_who = tr.who_id;
+    } else {
+      let sw = tr.tex_wh & 0xFFFFu;
+      let sh = tr.tex_wh >> 16u;
+      let is_tri1 = (tr.mode_flags & 4u) != 0u;
+      let u = select((w1 + w2) * f32(sw), w1 * f32(sw), is_tri1);
+      let v = select(w2 * f32(sh), (w1 + w2) * f32(sh), is_tri1);
+      if (u < 0.0 || v < 0.0 || u >= f32(sw) || v >= f32(sh)) { continue; }
+      let ix = u32(floor(u));
+      let iy = u32(floor(v));
+      let alpha = sr_sp_atlas[tr.tex_off + iy * sw + ix] & 255u;
+      if (mode == 2u) {
+        if (alpha < 128u) { continue; }
+        best_z = z;
+        best_who = tr.who_id;
+      } else {
+        let ka = (f32(alpha) / 255.0) * tr.veil;
+        if (ka <= 0.0) { continue; }
+        if (z < best_vz) { best_vz = z; }
+        if (ka > best_va) { best_va = ka; }
+      }
+    }
+  }
+
+  let i = y * u_sr.sun_w + x;
+  sr_sun_lamps[i] = bitcast<u32>(best_z);
+  sr_sun_lamps[u_sr.sun_who_off + i] = bitcast<u32>(best_who);
+  if (u_sr.has_veil != 0u) {
+    sr_sun_lamps[u_sr.sun_vd_off + i] = bitcast<u32>(best_vz);
+    sr_sun_lamps[u_sr.sun_va_off + i] = bitcast<u32>(best_va);
+  }
+}

@@ -3,6 +3,7 @@
 import { TRANSPARENT } from "../core/color.ts";
 import { type Img, markVram } from "../core/image.ts";
 import { type GpuMeshArgs } from "../core/mesh.ts";
+import { SunMap, type V3 } from "../core/sunlight.ts";
 
 export interface MeshNativeAddon {
   meshRasterGpu(
@@ -37,13 +38,16 @@ export interface MeshNativeAddon {
     facesU32: Uint32Array,
     texRamps: Uint32Array,
     sunLamps: Uint32Array,
+    sunTrisU32: Uint32Array | null,
+    sunTiles: Uint32Array | null,
     shadowsU32: Uint32Array,
     stepLut: Uint32Array,
     spritesU32: Uint32Array,
     spriteTiles: Uint32Array,
     spriteAtlas: Uint32Array,
     latchForPost: boolean,
-  ): number;
+  ): { residentId: number; sunMapId: number };
+  readSunMapGpu(expectedId: number, outU32: Uint32Array): boolean;
 }
 
 const f32ToU32Buf = new ArrayBuffer(4);
@@ -98,7 +102,7 @@ export function runDrawMeshGpu(native: MeshNativeAddon, a: GpuMeshArgs): boolean
   const {
     c, W, H, x0, y0, cam, sunDir, sunE1, sunE2, away, right, front, K, L,
     faces, mats, ramps, normals, lights, texOf, clipped, feet, perM, world, opts,
-    hasFaces, directDepth, willBuildSunMap, buildSunMap,
+    hasFaces, directDepth, willBuildSunMap, buildSunMap, setSunMap,
   } = a;
 
   const n = W * H;
@@ -145,6 +149,57 @@ export function runDrawMeshGpu(native: MeshNativeAddon, a: GpuMeshArgs): boolean
         }
         faceShadeTexOff[k] = addTexBuf(stepped);
       }
+    }
+  }
+
+  // Wave 15A: Bake screen-space procedural M.texture(bx, by) callbacks onto each material's
+  // projected block bbox and pack signed i8 steps (4 per u32) right into texRamps.
+  const procTexBaked = new Map<string, { off: number; bw: number; bh: number; bx0: number; by0: number }>();
+  if (hasFaces) {
+    const matBounds = new Map<string, [number, number, number, number]>();
+    for (let k = 0; k < faces.length; k++) {
+      const F = faces[k], M = mats[F.mat];
+      if (M.tex !== undefined || !M.texture) continue;
+      const { P } = clipped[k];
+      if (P.length < 3) continue;
+      const Bk = M.block ?? 1;
+      let xa = Infinity, xb = -Infinity, ya = Infinity, yb = -Infinity;
+      for (let i = 0; i < P.length; i++) {
+        const px = P[i][0], py = P[i][1];
+        if (px < xa) xa = px;
+        if (px > xb) xb = px;
+        if (py < ya) ya = py;
+        if (py > yb) yb = py;
+      }
+      const lo = (v: number) => Math.floor(Math.floor(v) / Bk) * Bk;
+      const hi = (v: number) => Math.ceil((Math.ceil(v) + 1) / Bk) * Bk - 1;
+      const sx0 = Math.max(x0, lo(xa)), sx1 = Math.min(x0 + W - 1, hi(xb));
+      const sy0 = Math.max(y0, lo(ya)), sy1 = Math.min(y0 + H - 1, hi(yb));
+      if (sx0 > sx1 || sy0 > sy1) continue;
+      const bx0 = Math.floor(sx0 / Bk), bx1 = Math.floor(sx1 / Bk);
+      const by0 = Math.floor(sy0 / Bk), by1 = Math.floor(sy1 / Bk);
+      const cur = matBounds.get(F.mat);
+      if (!cur) matBounds.set(F.mat, [bx0, bx1, by0, by1]);
+      else {
+        if (bx0 < cur[0]) cur[0] = bx0;
+        if (bx1 > cur[1]) cur[1] = bx1;
+        if (by0 < cur[2]) cur[2] = by0;
+        if (by1 > cur[3]) cur[3] = by1;
+      }
+    }
+    for (const [matName, [bx0, bx1, by0, by1]] of matBounds) {
+      const fn = mats[matName].texture!;
+      const bw = bx1 - bx0 + 1, bh = by1 - by0 + 1;
+      const words = new Uint32Array((bw * bh + 3) >> 2);
+      let idx = 0;
+      for (let by = by0; by <= by1; by++) {
+        for (let bx = bx0; bx <= bx1; bx++, idx++) {
+          const tx = Math.max(-128, Math.min(127, Math.round(fn(bx, by))));
+          words[idx >> 2] |= (tx & 255) << ((idx & 3) * 8);
+        }
+      }
+      const off = addTexBuf(words);
+      procTexBaked.set(matName, { off, bw, bh, bx0, by0 });
     }
   }
 
@@ -284,39 +339,6 @@ export function runDrawMeshGpu(native: MeshNativeAddon, a: GpuMeshArgs): boolean
     }
   }
 
-  // ---- Build SunMap on CPU (exact parity + populates L.map for downstream surface()/volume()) ----
-  const sunMap = buildSunMap(uvInit);
-
-  // ---- Pack SunMap + Lamps into one sunLamps u32 buffer ----
-  const sunN = sunMap ? sunMap.w * sunMap.h : 0;
-  const hasVeil = !!(sunMap?.vdepth && sunMap?.valpha);
-  const lamps = L?.lamps ?? [];
-  const sunWhoOff = sunN;
-  const sunVdOff = sunN * 2;
-  const sunVaOff = hasVeil ? sunN * 3 : sunVdOff;
-  const lampsOff = hasVeil ? sunN * 4 : sunN * 2;
-  const sunLamps = new Uint32Array(Math.max(1, lampsOff + lamps.length * 8));
-  if (sunMap) {
-    sunLamps.set(new Uint32Array(sunMap.depth.buffer, sunMap.depth.byteOffset, sunN), 0);
-    sunLamps.set(new Uint32Array(sunMap.who.buffer, sunMap.who.byteOffset, sunN), sunWhoOff);
-    if (hasVeil) {
-      sunLamps.set(new Uint32Array(sunMap.vdepth!.buffer, sunMap.vdepth!.byteOffset, sunN), sunVdOff);
-      sunLamps.set(new Uint32Array(sunMap.valpha!.buffer, sunMap.valpha!.byteOffset, sunN), sunVaOff);
-    }
-  }
-  for (let i = 0; i < lamps.length; i++) {
-    const l = lamps[i];
-    const lb = lampsOff + i * 8;
-    sunLamps[lb + 0] = f2u(l.at[0]);
-    sunLamps[lb + 1] = f2u(l.at[1]);
-    sunLamps[lb + 2] = f2u(l.at[2]);
-    sunLamps[lb + 3] = f2u(l.r);
-    sunLamps[lb + 4] = f2u(l.rgb[0]);
-    sunLamps[lb + 5] = f2u(l.rgb[1]);
-    sunLamps[lb + 6] = f2u(l.rgb[2]);
-    sunLamps[lb + 7] = 0;
-  }
-
   // ---- Pack FaceDesc[] ----
   const facesU32 = new Uint32Array(faces.length * 20);
   for (let k = 0; k < faces.length; k++) {
@@ -326,6 +348,7 @@ export function runDrawMeshGpu(native: MeshNativeAddon, a: GpuMeshArgs): boolean
     const hasEdge = M.edge !== undefined ? 1 : 0;
     const hasTop = M.top !== undefined ? 1 : 0;
     const smooth = M.smooth ? 1 : 0;
+    const proc = !isTex ? procTexBaked.get(F.mat) : undefined;
     let edgeCol = 0;
     if (hasEdge) {
       const ec = c.color!(M.edge!);
@@ -343,6 +366,7 @@ export function runDrawMeshGpu(native: MeshNativeAddon, a: GpuMeshArgs): boolean
       (hasEdge << 1) |
       (hasTop << 2) |
       (smooth << 3) |
+      (proc ? 16 : 0) |
       ((tk ? tk.ua & 3 : 0) << 4) |
       ((tk ? tk.va & 3 : 0) << 6);
 
@@ -352,10 +376,14 @@ export function runDrawMeshGpu(native: MeshNativeAddon, a: GpuMeshArgs): boolean
     facesU32[b + 3] = f2u(lights[k]);
     facesU32[b + 4] = f2u(tk ? tk.su : 0);
     facesU32[b + 5] = f2u(tk ? tk.sv : 0);
-    facesU32[b + 6] = f2u(tk ? tk.u0 : 0);
-    facesU32[b + 7] = f2u(tk ? tk.v0 : 0);
-    facesU32[b + 8] = tk ? faceShadeTexOff[k] : 0;
-    facesU32[b + 9] = tk ? ((tk.T.h & 0xffff) << 16) | (tk.T.w & 0xffff) : 0;
+    facesU32[b + 6] = f2u(tk ? tk.u0 : proc ? proc.bx0 : 0);
+    facesU32[b + 7] = f2u(tk ? tk.v0 : proc ? proc.by0 : 0);
+    facesU32[b + 8] = tk ? faceShadeTexOff[k] : proc ? proc.off : 0;
+    facesU32[b + 9] = tk
+      ? ((tk.T.h & 0xffff) << 16) | (tk.T.w & 0xffff)
+      : proc
+        ? ((proc.bh & 0xffff) << 16) | (proc.bw & 0xffff)
+        : 0;
     facesU32[b + 10] = matRampOff.get(F.mat) ?? 0;
     facesU32[b + 11] = ramps[F.mat].length;
     facesU32[b + 12] = edgeCol;
@@ -526,6 +554,193 @@ export function runDrawMeshGpu(native: MeshNativeAddon, a: GpuMeshArgs): boolean
   }
   const spriteTiles = order.length > 0 ? buildTileData(tilesX, tilesY, spBoxes) : new Uint32Array(1);
 
+  // ---- Wave 15B: Build SunMap on GPU (VRAM-resident, lazy CPU readback if downstream surface()/volume() asks) ----
+  const lamps = L?.lamps ?? [];
+  let sunMap: SunMap | undefined;
+  let sunN = 0;
+  let hasVeil = false;
+  let sunWhoOff = 0;
+  let sunVdOff = 0;
+  let sunVaOff = 0;
+  let lampsOff = 0;
+  let sunLamps: Uint32Array;
+  let sunTrisU32: Uint32Array | null = null;
+  let sunTiles: Uint32Array | null = null;
+  let deferredSunMap: SunMap | undefined;
+
+  if (willBuildSunMap) {
+    const res = Math.min(2048, Math.max(1024, Math.max(W, H) / 2));
+    deferredSunMap = new SunMap(
+      sunDir,
+      (visit) => {
+        for (const s of spList) visit(s.at[0], s.at[1], s.at[2]);
+      },
+      res,
+      uvInit,
+      true,
+    );
+    sunMap = deferredSunMap;
+    sunN = sunMap.w * sunMap.h;
+    hasVeil = spList.some((s) => !!s.blend && !!s.veil);
+    sunWhoOff = sunN;
+    sunVdOff = sunN * 2;
+    sunVaOff = hasVeil ? sunN * 3 : sunVdOff;
+    lampsOff = hasVeil ? sunN * 4 : sunN * 2;
+
+    const sunTx = (sunMap.w + 15) >> 4;
+    const sunTy = (sunMap.h + 15) >> 4;
+    const stRaw: number[] = [];
+    const stBoxes: { idx: number; tx0: number; tx1: number; ty0: number; ty1: number }[] = [];
+    let stIdx = 0;
+
+    const pushSunTri = (
+      A: V3, B: V3, D: V3,
+      whoId: number, modeFlags: number, texOff: number, texWh: number,
+      veilVal: number, su: number, sv: number, u0f: number, v0f: number,
+    ) => {
+      const a = sunMap!.at(A), b = sunMap!.at(B), d = sunMap!.at(D);
+      const area = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
+      if (Math.abs(area) < 1e-9) return;
+      const xa = Math.max(0, Math.floor(Math.min(a[0], b[0], d[0])));
+      const xb = Math.min(sunMap!.w - 1, Math.ceil(Math.max(a[0], b[0], d[0])));
+      const ya = Math.max(0, Math.floor(Math.min(a[1], b[1], d[1])));
+      const yb = Math.min(sunMap!.h - 1, Math.ceil(Math.max(a[1], b[1], d[1])));
+      if (xa > xb || ya > yb) return;
+      const invA = 1 / area, ax = a[0], ay = a[1];
+      const d1x = (d[1] - ay) * invA, d1y = -(d[0] - ax) * invA;
+      const d2x = -(b[1] - ay) * invA, d2y = (b[0] - ax) * invA;
+
+      stRaw.push(
+        whoId | 0,
+        modeFlags >>> 0,
+        texOff >>> 0,
+        texWh >>> 0,
+        xa | 0,
+        xb | 0,
+        ya | 0,
+        yb | 0,
+        f2u(ax),
+        f2u(ay),
+        f2u(a[2]),
+        f2u(b[2]),
+        f2u(d[2]),
+        f2u(d1x),
+        f2u(d1y),
+        f2u(d2x),
+        f2u(d2y),
+        f2u(veilVal),
+        f2u(su),
+        f2u(sv),
+        f2u(A[0]),
+        f2u(A[1]),
+        f2u(A[2]),
+        f2u(u0f),
+        f2u(B[0]),
+        f2u(B[1]),
+        f2u(B[2]),
+        f2u(v0f),
+        f2u(D[0]),
+        f2u(D[1]),
+        f2u(D[2]),
+        0,
+      );
+      stBoxes.push({
+        idx: stIdx++,
+        tx0: xa >> 4,
+        tx1: xb >> 4,
+        ty0: ya >> 4,
+        ty1: yb >> 4,
+      });
+    };
+
+    if (hasFaces) {
+      for (let k = 0; k < faces.length; k++) {
+        const F = faces[k], tk = texOf[k];
+        const holedFace = !!tk?.holes;
+        const modeFlags = holedFace ? 1 | ((tk!.ua & 3) << 4) | ((tk!.va & 3) << 6) : 0;
+        const tOff = holedFace ? faceTexOff[k] : 0;
+        const tWh = holedFace ? ((tk!.T.h & 0xffff) << 16) | (tk!.T.w & 0xffff) : 0;
+        for (let t = 1; t + 1 < F.pts.length; t++) {
+          pushSunTri(
+            F.pts[0], F.pts[t], F.pts[t + 1],
+            k, modeFlags, tOff, tWh,
+            0, tk ? tk.su : 0, tk ? tk.sv : 0, tk ? tk.u0 : 0, tk ? tk.v0 : 0,
+          );
+        }
+      }
+    }
+
+    const leeShift = sunMap.lee(sunDir[2]) * 1.25;
+    for (let k = 0; k < spList.length; k++) {
+      const s = spList[k];
+      const veilVal = s.blend ? (s.veil ? s.veil * (s.opacity ?? 1) : 0) : 0;
+      if (s.blend && !(veilVal > 0)) continue;
+      const img = s.img;
+      const atl = packSpriteImg(img); // already cached in spAtlasMap
+      const [px, py] = img.pivot ?? [img.w / 2, img.h];
+      const m = K / perM[k];
+      const ox = s.at[0] + sunDir[0] * leeShift;
+      const oy = s.at[1] + sunDir[1] * leeShift;
+      const oz = s.at[2] + sunDir[2] * leeShift;
+      const corner = (i: number, j: number): V3 => [
+        ox + right[0] * (i - px) * m,
+        oy + right[1] * (i - px) * m,
+        oz + (py - j) * m,
+      ];
+      const tl = corner(0, 0), tr = corner(img.w, 0), bl = corner(0, img.h), br = corner(img.w, img.h);
+      const tWh = ((img.h & 0xffff) << 16) | (img.w & 0xffff);
+      const baseMode = veilVal > 0 ? 3 : 2;
+      pushSunTri(tl, tr, br, -2 - k, baseMode, atl.rgbaOff, tWh, veilVal, 0, 0, 0, 0);
+      pushSunTri(tl, br, bl, -2 - k, baseMode | 4, atl.rgbaOff, tWh, veilVal, 0, 0, 0, 0);
+    }
+
+    sunTrisU32 = new Uint32Array(stRaw);
+    sunTiles = buildTileData(sunTx, sunTy, stBoxes);
+
+    // Upload ONLY the tiny lamps array (no 8 MB SunMap upload!)
+    sunLamps = new Uint32Array(lamps.length * 8);
+    for (let i = 0; i < lamps.length; i++) {
+      const l = lamps[i], lb = i * 8;
+      sunLamps[lb + 0] = f2u(l.at[0]);
+      sunLamps[lb + 1] = f2u(l.at[1]);
+      sunLamps[lb + 2] = f2u(l.at[2]);
+      sunLamps[lb + 3] = f2u(l.r);
+      sunLamps[lb + 4] = f2u(l.rgb[0]);
+      sunLamps[lb + 5] = f2u(l.rgb[1]);
+      sunLamps[lb + 6] = f2u(l.rgb[2]);
+      sunLamps[lb + 7] = 0;
+    }
+  } else {
+    sunMap = buildSunMap(uvInit);
+    sunMap?.ensureCpu();
+    sunN = sunMap ? sunMap.w * sunMap.h : 0;
+    hasVeil = !!(sunMap?.vdepth && sunMap?.valpha);
+    sunWhoOff = sunN;
+    sunVdOff = sunN * 2;
+    sunVaOff = hasVeil ? sunN * 3 : sunVdOff;
+    lampsOff = hasVeil ? sunN * 4 : sunN * 2;
+    sunLamps = new Uint32Array(Math.max(1, lampsOff + lamps.length * 8));
+    if (sunMap) {
+      sunLamps.set(new Uint32Array(sunMap.depth.buffer, sunMap.depth.byteOffset, sunN), 0);
+      sunLamps.set(new Uint32Array(sunMap.who.buffer, sunMap.who.byteOffset, sunN), sunWhoOff);
+      if (hasVeil) {
+        sunLamps.set(new Uint32Array(sunMap.vdepth!.buffer, sunMap.vdepth!.byteOffset, sunN), sunVdOff);
+        sunLamps.set(new Uint32Array(sunMap.valpha!.buffer, sunMap.valpha!.byteOffset, sunN), sunVaOff);
+      }
+    }
+    for (let i = 0; i < lamps.length; i++) {
+      const l = lamps[i], lb = lampsOff + i * 8;
+      sunLamps[lb + 0] = f2u(l.at[0]);
+      sunLamps[lb + 1] = f2u(l.at[1]);
+      sunLamps[lb + 2] = f2u(l.at[2]);
+      sunLamps[lb + 3] = f2u(l.r);
+      sunLamps[lb + 4] = f2u(l.rgb[0]);
+      sunLamps[lb + 5] = f2u(l.rgb[1]);
+      sunLamps[lb + 6] = f2u(l.rgb[2]);
+      sunLamps[lb + 7] = 0;
+    }
+  }
+
   // ---- Pack LightUni (88 u32s) ----
   const hasSolidSprite = spList.some((s) => !s.blend);
   const hasDepthTest = hasFaces || !directDepth || !!c.img.depth || hasSolidSprite;
@@ -599,7 +814,7 @@ export function runDrawMeshGpu(native: MeshNativeAddon, a: GpuMeshArgs): boolean
   const prevEmit = c.img.emit ?? null;
   const outEmit = anySpriteEmit ? (c.img.emit ??= new Uint8Array(n)) : null;
 
-  const residentId = native.meshFinishGpu(
+  const { residentId, sunMapId } = native.meshFinishGpu(
     c.raw!,
     outDepth,
     outEmit,
@@ -611,6 +826,8 @@ export function runDrawMeshGpu(native: MeshNativeAddon, a: GpuMeshArgs): boolean
     facesU32,
     texRamps,
     sunLamps,
+    sunTrisU32,
+    sunTiles,
     shadowsU32,
     stepLut,
     spritesU32,
@@ -618,6 +835,50 @@ export function runDrawMeshGpu(native: MeshNativeAddon, a: GpuMeshArgs): boolean
     spriteAtlas,
     true, // latch rgba + depth + emit in PostScratch VRAM for zero-upload mesh -> post chaining
   );
+
+  if (deferredSunMap) {
+    const sm = deferredSunMap;
+    const totalWords = lampsOff;
+    const nCells = sunN;
+    const veilOn = hasVeil;
+    sm.setHydrator(() => {
+      const raw = new Uint32Array(totalWords);
+      if (sunMapId !== 0 && native.readSunMapGpu(sunMapId, raw)) {
+        const d = new Float32Array(nCells);
+        const wArr = new Int32Array(nCells);
+        const fView = new Float32Array(raw.buffer, raw.byteOffset, totalWords);
+        const iView = new Int32Array(raw.buffer, raw.byteOffset, totalWords);
+        for (let i = 0; i < nCells; i++) {
+          const z = fView[i];
+          d[i] = z >= 1e36 ? Infinity : z;
+          wArr[i] = iView[nCells + i];
+        }
+        sm.depth = d;
+        sm.who = wArr;
+        if (veilOn) {
+          const vd = new Float32Array(nCells);
+          const va = new Float32Array(nCells);
+          for (let i = 0; i < nCells; i++) {
+            const z = fView[nCells * 2 + i];
+            vd[i] = z >= 1e36 ? Infinity : z;
+            va[i] = fView[nCells * 3 + i];
+          }
+          sm.vdepth = vd;
+          sm.valpha = va;
+        }
+      } else {
+        // Fallback if VRAM scratch was overwritten by a later mesh before CPU read
+        const cpu = buildSunMap(uvInit, true);
+        if (cpu) {
+          sm.depth = cpu.depth;
+          sm.who = cpu.who;
+          sm.vdepth = cpu.vdepth;
+          sm.valpha = cpu.valpha;
+        }
+      }
+    });
+    setSunMap(sm);
+  }
 
   markVram(c.img, residentId);
   return true;

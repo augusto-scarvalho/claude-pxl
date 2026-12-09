@@ -36,11 +36,12 @@ export function sunBasis(S: V3): [V3, V3] {
 export class SunMap {
   readonly e1: V3; readonly e2: V3; readonly S: V3;
   readonly u0: number; readonly v0: number; readonly cell: number; readonly w: number; readonly h: number;
-  readonly depth: Float32Array; readonly who: Int32Array;
+  depth: Float32Array; who: Int32Array;
   /** the see-through things' map: the nearest one's depth and the share of the sun held back there */
   vdepth?: Float32Array; valpha?: Float32Array;
+  #hydrate?: () => void;
   /** `points(visit)` calls visit(x, y, z) for each point the map has to cover. */
-  constructor(S: V3, points: (visit: (x: number, y: number, z: number) => void) => void, res: number, uvInit?: [number, number, number, number]) {
+  constructor(S: V3, points: (visit: (x: number, y: number, z: number) => void) => void, res: number, uvInit?: [number, number, number, number], defer = false) {
     this.S = S;
     // two ways across the rays: level and the one up the slope
     const [e1, e2] = sunBasis(S);
@@ -55,8 +56,22 @@ export class SunMap {
     this.cell = Math.max(u1 - u0, v1 - v0, 1e-3) / res;
     this.u0 = u0 - this.cell; this.v0 = v0 - this.cell;
     this.w = Math.ceil((u1 - u0) / this.cell) + 3; this.h = Math.ceil((v1 - v0) / this.cell) + 3;
-    this.depth = new Float32Array(this.w * this.h).fill(Infinity);
-    this.who = new Int32Array(this.w * this.h).fill(-1);
+    if (defer) {
+      this.depth = new Float32Array(0);
+      this.who = new Int32Array(0);
+    } else {
+      this.depth = new Float32Array(this.w * this.h).fill(Infinity);
+      this.who = new Int32Array(this.w * this.h).fill(-1);
+    }
+  }
+  /** Attach a lazy CPU hydrator for a GPU-resident SunMap (invoked once if CPU reads sees()/sun()). */
+  setHydrator(fn: () => void): void { this.#hydrate = fn; }
+  /** Ensure CPU depth/who/veil arrays are populated (no-op for already-hydrated CPU SunMaps). */
+  ensureCpu(): void {
+    const fn = this.#hydrate;
+    if (!fn) return;
+    this.#hydrate = undefined;
+    fn();
   }
   /** [column, row, depth along the rays] of a point in the map. */
   at(p: V3): V3 { return [(dot(p, this.e1) - this.u0) / this.cell, (dot(p, this.e2) - this.v0) / this.cell, -dot(p, this.S)]; }
@@ -102,6 +117,7 @@ export class SunMap {
   }
   /** How much of the sun reaches (px, py, pz), 0..1: none in a shadow (sees()), less under a see-through thing nearer the sun. */
   sun(px: number, py: number, pz: number, self = -1, slope = 1): number {
+    this.ensureCpu();
     if (!this.sees(px, py, pz, self, slope)) return 0;
     if (!this.valpha) return 1;
     const { e1, e2, S } = this, x = (px * e1[0] + py * e1[1] + pz * e1[2] - this.u0) / this.cell, y = (px * e2[0] + py * e2[1] + pz * e2[2] - this.v0) / this.cell;
@@ -111,6 +127,7 @@ export class SunMap {
   }
   /** Does the sun reach (px, py, pz)? `self`: what it belongs to, which doesn't shade itself; `slope` how far its surface turns from the sun (1 facing it). */
   sees(px: number, py: number, pz: number, self = -1, slope = 1): boolean {
+    this.ensureCpu();
     const { e1, e2, S } = this, x = (px * e1[0] + py * e1[1] + pz * e1[2] - this.u0) / this.cell, y = (px * e2[0] + py * e2[1] + pz * e2[2] - this.v0) / this.cell;
     if (x < 0 || y < 0 || x >= this.w || y >= this.h) return true;
     const i = Math.floor(y) * this.w + Math.floor(x), z = -(px * S[0] + py * S[1] + pz * S[2]);

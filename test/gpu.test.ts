@@ -14,7 +14,8 @@ import { bodyOf, jointsOf } from "../src/core/rig3d.ts";
 import { Sdf, STILL, sdf } from "../src/core/sdf.ts";
 import { Splats, drawSplats, gpuSplats, makeSplats } from "../src/core/splats.ts";
 import { loadProject, loadSource } from "../src/node/load.ts";
-import { disableGpu, enableGpu, gpuStats, platformGpuPackages, probeGpuF64, resolveAddonPath } from "../src/node/gpu.ts";
+import { encodeGif } from "../src/node/gif.ts";
+import { disableGpu, enableGpu, gpuStats, listGpuAdapters, platformGpuPackages, probeGpuF64, resolveAddonPath } from "../src/node/gpu.ts";
 import { SdfBatchBuilder } from "../src/node/sdf-gpu.ts";
 import { serve } from "../src/node/server.ts";
 import { gpuTag, traceKey } from "../src/node/store.ts";
@@ -632,6 +633,111 @@ sprite("orb", { w: 96, h: 96 }, (c) => {
       srv?.close();
       disableGpu();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("matches CPU procedural M.texture + GPU SunMap + lazy SunMap hydration (Wave 15)", () => {
+    const src = `
+      pal({
+        a: "#141824", b: "#2c344c", c: "#58688c", d: "#9eb0d0", e: "#e4ecfa",
+        g: "#264830", h: "#3f7444", i: "#6ea458",
+        w: "#3b281c", x: "#6a4830", y: "#9e704c", z: "#d0a47c",
+      })
+      ramps("abcde", "ghi", "wxyz")
+      sprite("_tile", { w: 16, h: 16, bg: "g" }, (c) => {
+        c.rect(2, 2, 12, 12, "h")
+        c.rect(5, 5, 6, 6, "i")
+      })
+      const CAM = perspective({ w: 320, h: 240, pitch: -42, fov: 34, ppm: 24 }), Z = CAM.z
+      const M = model()
+      M.face("floor", [-8, Z - 8, 0], [8, Z - 8, 0], [8, Z + 8, 0], [-8, Z + 8, 0])
+      const addBox = (mat, x0, z0, x1, z1, y0, y1) => {
+        M.face(mat, [x0, z0, y1], [x1, z0, y1], [x1, z1, y1], [x0, z1, y1])
+        M.face(mat, [x0, z0, y0], [x1, z0, y0], [x1, z0, y1], [x0, z0, y1])
+        M.face(mat, [x1, z0, y0], [x1, z1, y0], [x1, z1, y1], [x1, z0, y1])
+        M.face(mat, [x0, z1, y0], [x0, z0, y0], [x0, z0, y1], [x0, z1, y1])
+      }
+      addBox("wood", -2.2, Z + 0.5, -0.4, Z + 2.0, 0, 1.4)
+      addBox("rail", 0.8, Z - 0.6, 2.4, Z + 0.6, 0, 1.0)
+      scene("yard", { w: 320, h: 240, bg: "a" }, (c) => {
+        c.mesh(CAM, M.faces, {
+          floor: { tex: "_tile" },
+          wood: { ramp: "wxyz", edge: "w", bias: 0.08, texture: (x, y) => (hash(x, y >> 2) < 0.2 ? -1 : 0) },
+          rail: { ramp: "bcde", edge: "a", texture: (x, y) => (hash(x >> 2, y) < 0.25 ? -1 : 0) },
+        }, {
+          light: [-0.7, 0.4, 0.6],
+          sun: { color: "#ffd8a0", strength: 1.3 },
+          sky: { color: "#6882b4", strength: 0.45 },
+        })
+        // Downstream surface() with inherited light: "mesh" forces lazy GPU SunMap hydration!
+        c.surface(sdf.sphere(0.55).at(0, 0, 0.55), { view: CAM, at: [0.1, Z - 1.2, 0], mats: { _: "bcde" }, outline: "a" })
+      })
+    `;
+    const cpuImg = loadSource(src).build("yard").img;
+    const st = enableGpu({ adapter: process.env.PXL_GPU_ADAPTER, quiet: true });
+    assert.equal(st.active, true, st.reason);
+    try {
+      const gpuImg = loadSource(src).build("yard").img;
+      assert.ok(gpuStats.meshCalls >= 1, "expected procedural M.texture mesh() to run on GPU");
+      let le1 = 0, le2 = 0, maxCh = 0;
+      const n = cpuImg.data.length;
+      for (let i = 0; i < n; i++) {
+        const a = cpuImg.data[i], b = gpuImg.data[i];
+        const m = Math.max(
+          Math.abs((a >>> 24) - (b >>> 24)),
+          Math.abs(((a >>> 16) & 255) - ((b >>> 16) & 255)),
+          Math.abs(((a >>> 8) & 255) - ((b >>> 8) & 255)),
+          Math.abs((a & 255) - (b & 255)),
+        );
+        if (m <= 1) le1++;
+        if (m <= 2) le2++;
+        if (m > maxCh) maxCh = m;
+      }
+      assert.ok(le1 / n > 0.995, `Wave 15 <=1 LSB too low: ${((le1 / n) * 100).toFixed(3)}% (le2=${((le2 / n) * 100).toFixed(3)}%, maxCh=${maxCh})`);
+    } finally {
+      disableGpu();
+    }
+  });
+
+  it("matches CPU encodeGif() byte-for-byte with GPU k-means, indexing, and Rust LZW (Wave 16)", () => {
+    const W = 320, H = 240;
+    const opaqueFrames = Array.from({ length: 6 }, (_, f) => {
+      const img = new Img(W, H);
+      const ff = f === 5 ? 4 : f; // duplicate last frame tests dedup
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          let r = ((x * 255) / W) | 0, g = ((y * 255) / H) | 0, b = (((x + y) * 127) / (W + H)) | 0;
+          if ((x - (80 + ff * 28)) ** 2 + (y - 120) ** 2 < 24 ** 2) { r = 250; g = 140 + ff * 12; b = 40; }
+          img.data[y * W + x] = ((r << 24) | (g << 16) | (b << 8) | 255) >>> 0;
+        }
+      }
+      return { img, ms: 83 };
+    });
+    const transFrames = Array.from({ length: 5 }, (_, f) => {
+      const img = new Img(256, 256);
+      for (let y = 40; y < 180; y++)
+        for (let x = 40 + f * 12; x < 140 + f * 12; x++)
+          img.set(x, y, ((((x & 3) * 60 + 40) << 24) | (((y & 3) * 60 + 20) << 16) | (180 << 8) | 255) >>> 0);
+      return { img, ms: 100 };
+    });
+
+    let cpuPal: number[] | undefined, gpuPal: number[] | undefined;
+    const cpuOpaque = encodeGif(opaqueFrames, { onPalette: (p) => { cpuPal = p; } });
+    const cpuTrans = encodeGif(transFrames, { scale: 2 });
+
+    const st = enableGpu({ adapter: process.env.PXL_GPU_ADAPTER, quiet: true });
+    assert.equal(st.active, true, st.reason);
+    try {
+      const adapters = listGpuAdapters();
+      assert.ok(adapters.adapters.length >= 1, "expected listGpuAdapters() to find hardware adapter");
+      const gpuOpaque = encodeGif(opaqueFrames, { onPalette: (p) => { gpuPal = p; } });
+      const gpuTrans = encodeGif(transFrames, { scale: 2 });
+      assert.ok(gpuStats.gifCalls >= 2, "expected GPU GIF encoder to run");
+      assert.deepEqual(gpuPal, cpuPal);
+      assert.equal(gpuOpaque.equals(cpuOpaque), true, "opaque multi-color GIF must be byte-identical");
+      assert.equal(gpuTrans.equals(cpuTrans), true, "transparent scaled GIF must be byte-identical");
+    } finally {
+      disableGpu();
     }
   });
 });

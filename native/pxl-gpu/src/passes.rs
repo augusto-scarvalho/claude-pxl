@@ -106,6 +106,8 @@ pub struct PassesPipelines {
   pub glow_gather: wgpu::ComputePipeline,
   pub glow_composite: wgpu::ComputePipeline,
   pub splats_raster: wgpu::ComputePipeline,
+  pub gif_kmeans_assign: wgpu::ComputePipeline,
+  pub gif_index_frame: wgpu::ComputePipeline,
 }
 
 impl PassesPipelines {
@@ -129,6 +131,8 @@ impl PassesPipelines {
       glow_gather: make("glow_gather"),
       glow_composite: make("glow_composite"),
       splats_raster: make("splats_raster"),
+      gif_kmeans_assign: make("gif_kmeans_assign"),
+      gif_index_frame: make("gif_index_frame"),
     }
   }
 }

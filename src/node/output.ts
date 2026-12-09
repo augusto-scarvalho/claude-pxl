@@ -332,7 +332,15 @@ export function writeOutputs(p: Project, out: string, opts: OutputOptions = {}):
         writePng(join(out, "_preview", n + ".png"), preview(shown, s));
         if (frames.length) {
           const k = Math.max(1, Math.floor(opts.every ?? 1));
-          const opaque = frames.every((f) => !f.guide && !f.img.data.some((c) => (c & 255) === 0));
+          let opaque = true;
+          outerOpaque: for (let fi = 0; fi < frames.length; fi++) {
+            const f = frames[fi];
+            if (f.guide) { opaque = false; break; }
+            const d = f.img.data;
+            for (let pi = 0, len = d.length; pi < len; pi++) {
+              if ((d[pi] & 255) === 0) { opaque = false; break outerOpaque; }
+            }
+          }
           // At 1x, every frame, opaque: reuse the asset's own GIF bytes directly.
           // At 2x..5x (no pixel grid drawn) and opaque: encode from 1x frames with nearest-neighbor scale
           // (reusing the 1x palette when k === 1), producing byte-identical output without s²x scan/medianCut.

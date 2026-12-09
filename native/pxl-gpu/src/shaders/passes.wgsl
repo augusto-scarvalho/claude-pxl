@@ -462,3 +462,113 @@ fn splats_raster(@builtin(global_invocation_id) gid: vec3<u32>) {
     splat_out_sh[j] = vec4<f32>(acc_r, acc_g, acc_b, 0.0);
   }
 }
+
+// ---------------------------------------------------------------------------
+// 5 & 6. Wave 16 — GPU GIF k-means assignment & nearest-palette frame indexing
+// ---------------------------------------------------------------------------
+
+struct GifUni {
+  count: u32,
+  pal_len: u32,
+  _p0: u32,
+  _p1: u32,
+};
+
+var<workgroup> wg_gif_pal: array<vec3<i32>, 256>;
+
+@group(0) @binding(0) var<uniform> u_gif: GifUni;
+@group(0) @binding(1) var<storage, read> gif_in_u32: array<u32>;
+@group(0) @binding(2) var<storage, read> gif_pal: array<u32>;
+@group(0) @binding(3) var<storage, read_write> gif_out_u32: array<u32>;
+
+@compute @workgroup_size(256, 1, 1)
+fn gif_kmeans_assign(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(num_workgroups) nwg: vec3<u32>,
+  @builtin(local_invocation_index) lidx: u32,
+) {
+  if (lidx < u_gif.pal_len) {
+    let pc = gif_pal[lidx];
+    wg_gif_pal[lidx] = vec3<i32>(i32((pc >> 16u) & 255u), i32((pc >> 8u) & 255u), i32(pc & 255u));
+  }
+  workgroupBarrier();
+
+  let j = gid.y * (nwg.x * 256u) + gid.x;
+  if (j >= u_gif.count) {
+    return;
+  }
+  let c = gif_in_u32[j];
+  let r = i32((c >> 16u) & 255u);
+  let g = i32((c >> 8u) & 255u);
+  let b = i32(c & 255u);
+  var best: u32 = 0u;
+  var bd: i32 = 1000000000;
+  let plen = u_gif.pal_len;
+  for (var i: u32 = 0u; i < plen; i = i + 1u) {
+    let p = wg_gif_pal[i];
+    let dg = p.y - g;
+    let d0 = 4 * dg * dg;
+    if (d0 >= bd) { continue; }
+    let dr = p.x - r;
+    let d1 = d0 + 2 * dr * dr;
+    if (d1 >= bd) { continue; }
+    let db = p.z - b;
+    let d = d1 + 3 * db * db;
+    if (d < bd) {
+      bd = d;
+      best = i;
+    }
+  }
+  gif_out_u32[j] = best;
+}
+
+@compute @workgroup_size(256, 1, 1)
+fn gif_index_frame(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(num_workgroups) nwg: vec3<u32>,
+  @builtin(local_invocation_index) lidx: u32,
+) {
+  if (lidx < u_gif.pal_len) {
+    let pc = gif_pal[lidx];
+    wg_gif_pal[lidx] = vec3<i32>(i32((pc >> 16u) & 255u), i32((pc >> 8u) & 255u), i32(pc & 255u));
+  }
+  workgroupBarrier();
+
+  let word_idx = gid.y * (nwg.x * 256u) + gid.x;
+  let base = word_idx * 4u;
+  if (base >= u_gif.count) {
+    return;
+  }
+  let plen = u_gif.pal_len;
+  var packed: u32 = 0u;
+  for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+    let pi = base + k;
+    if (pi >= u_gif.count) { break; }
+    let c = gif_in_u32[pi];
+    if ((c & 255u) == 0u) {
+      continue;
+    }
+    let r = i32((c >> 24u) & 255u);
+    let g = i32((c >> 16u) & 255u);
+    let b = i32((c >> 8u) & 255u);
+    var best: u32 = 0u;
+    var bd: i32 = 1000000000;
+    for (var i: u32 = 0u; i < plen; i = i + 1u) {
+      let p = wg_gif_pal[i];
+      let dg = p.y - g;
+      let d0 = 4 * dg * dg;
+      if (d0 > bd) { continue; }
+      let dr = p.x - r;
+      let d1 = d0 + 2 * dr * dr;
+      if (d1 > bd) { continue; }
+      let db = p.z - b;
+      let d = d1 + 3 * db * db;
+      if (d < bd || d == 0) {
+        bd = d;
+        best = i;
+      }
+    }
+    packed = packed | ((best + 1u) << (k * 8u));
+  }
+  gif_out_u32[word_idx] = packed;
+}

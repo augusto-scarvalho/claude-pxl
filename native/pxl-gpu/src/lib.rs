@@ -1,5 +1,6 @@
 #![deny(clippy::all)]
 
+mod gif;
 mod gpu;
 mod mesh;
 mod passes;
@@ -452,7 +453,14 @@ pub fn mesh_raster_gpu(
   Ok(Float32Array::new(uv.to_vec()))
 }
 
+#[napi(object)]
+pub struct MeshFinishResult {
+  pub resident_id: u32,
+  pub sun_map_id: u32,
+}
+
 #[napi]
+#[allow(clippy::too_many_arguments)]
 pub fn mesh_finish_gpu(
   mut rgba: Uint32Array,
   mut out_depth: Option<Float32Array>,
@@ -465,13 +473,15 @@ pub fn mesh_finish_gpu(
   faces_u32: Uint32Array,
   tex_ramps: Uint32Array,
   sun_lamps: Uint32Array,
+  sun_tris_u32: Option<Uint32Array>,
+  sun_tiles: Option<Uint32Array>,
   shadows_u32: Uint32Array,
   step_lut: Uint32Array,
   sprites_u32: Uint32Array,
   sprite_tiles: Uint32Array,
   sprite_atlas: Uint32Array,
   latch_for_post: bool,
-) -> Result<u32> {
+) -> Result<MeshFinishResult> {
   let lu = light_uni_u32.as_ref();
   if lu.len() != 88 {
     return Err(Error::from_reason(format!("lightUniU32 must be 88 u32s, got {}", lu.len())));
@@ -482,6 +492,17 @@ pub fn mesh_finish_gpu(
     return Err(Error::from_reason("facesU32 length must be a multiple of 20"));
   }
   let faces: &[mesh::FaceDesc] = bytemuck::cast_slice(fs);
+  let sun_tris: Option<&[mesh::SunTriDesc]> = match sun_tris_u32.as_ref() {
+    Some(st) => {
+      let sl = st.as_ref();
+      if sl.len() % 32 != 0 {
+        return Err(Error::from_reason("sunTrisU32 length must be a multiple of 32"));
+      }
+      Some(bytemuck::cast_slice(sl))
+    }
+    None => None,
+  };
+  let sun_tiles_slice = sun_tiles.as_ref().map(|t| t.as_ref());
   let ss = shadows_u32.as_ref();
   if ss.len() % 8 != 0 {
     return Err(Error::from_reason("shadowsU32 length must be a multiple of 8"));
@@ -498,7 +519,7 @@ pub fn mesh_finish_gpu(
   let pd = prev_depth.as_ref().map(|d| d.as_ref());
   let pe = prev_emit.as_ref().map(|e| e.as_ref());
 
-  gpu::with_ctx(|ctx| {
+  let (resident_id, sun_map_id) = gpu::with_ctx(|ctx| {
     mesh::run_mesh_finish_gpu(
       ctx,
       rgba.as_mut(),
@@ -512,6 +533,8 @@ pub fn mesh_finish_gpu(
       faces,
       tex_ramps.as_ref(),
       sun_lamps.as_ref(),
+      sun_tris,
+      sun_tiles_slice,
       shadows,
       step_lut.as_ref(),
       sprites,
@@ -520,7 +543,49 @@ pub fn mesh_finish_gpu(
       latch_for_post,
     )
   })
-  .map_err(Error::from_reason)
+  .map_err(Error::from_reason)?;
+  Ok(MeshFinishResult {
+    resident_id,
+    sun_map_id,
+  })
+}
+
+#[napi]
+pub fn read_sun_map_gpu(expected_id: u32, mut out_u32: Uint32Array) -> Result<bool> {
+  gpu::with_ctx(|ctx| mesh::read_sun_map_gpu(ctx, expected_id, out_u32.as_mut()))
+    .map_err(Error::from_reason)
+}
+
+#[napi(object)]
+pub struct JsGifEncodeResult {
+  pub data: Buffer,
+  pub palette: Vec<u32>,
+  pub unique: u32,
+}
+
+#[napi]
+pub fn encode_gif_gpu(
+  frames: Vec<Uint32Array>,
+  widths: Vec<u32>,
+  heights: Vec<u32>,
+  ms: Vec<f64>,
+  scale: u32,
+  palette: Option<Vec<u32>>,
+) -> Result<JsGifEncodeResult> {
+  if frames.len() != widths.len() || frames.len() != heights.len() || frames.len() != ms.len() {
+    return Err(Error::from_reason("encode_gif_gpu: mismatched array lengths"));
+  }
+  let slices: Vec<&[u32]> = frames.iter().map(|f| f.as_ref()).collect();
+  let pal_opt = palette.as_deref();
+  let res = gpu::with_ctx(|ctx| {
+    gif::run_encode_gif_gpu(ctx, &slices, &widths, &heights, &ms, scale, pal_opt)
+  })
+  .map_err(Error::from_reason)?;
+  Ok(JsGifEncodeResult {
+    data: Buffer::from(res.bytes),
+    palette: res.palette,
+    unique: res.unique,
+  })
 }
 
 #[napi(object)]

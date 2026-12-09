@@ -37,7 +37,7 @@ import { listProject, listText } from "./list.ts";
 import { readMedia } from "./media.ts";
 import { study } from "../core/study.ts";
 import { profileReport, profiled } from "./profile.ts";
-import { enableGpu, enableGpuFromEnv, gpuStats, isGpuActive } from "./gpu.ts";
+import { enableGpu, enableGpuFromEnv, gpuStats, isGpuActive, listGpuAdapters } from "./gpu.ts";
 
 const USAGE = `pxl — pixel-art DSL
 
@@ -270,11 +270,13 @@ Art files may be .js or .ts. Default out dir: <art file dir>/out. A build that t
 frame) is kept on disk and read back by a later command making the same build; --no-cache (any command)
 or PXL_CACHE=0 builds everything. PXL_THREADS=N forces how many threads march a big trace of a pure()
 field, PXL_WORKERS=N how many worker threads check and build share a file's builds among (1: one thread).
---gpu (or PXL_GPU=1) enables optional Rust wgpu GPU acceleration for post(), mesh(), Img.scale(),
-lighting(), glow(), splats(), volume(), and surface() SDFs (including multi-pose batching and warm
-persistence across pxl serve --gpu reloads) when the native addon or @pxl/gpu-<platform>-<arch>
-package is available (npm run build:gpu); --gpu-adapter <name> (or PXL_GPU=<name>) picks a specific
-GPU adapter. What is kept and when not, where, and how those numbers are found: pxl help "kept builds".`;
+--gpu (or PXL_GPU=1) enables optional Rust wgpu GPU acceleration for post(), mesh() (including GPU
+SunMap and baked procedural M.texture), Img.scale(), lighting(), glow(), splats(), volume(), GIF
+quantization/indexing/LZW, and surface() SDFs (with multi-pose batching and warm persistence across
+pxl serve --gpu reloads) when the native addon or @pxl/gpu-<platform>-<arch> package is available
+(npm run build:gpu); --gpu-adapter <name> (or PXL_GPU=<name>) picks a specific GPU adapter;
+--gpu-list prints detected adapters and exits. What is kept and when not, where, and how those
+numbers are found: pxl help "kept builds".`;
 
 interface Args {
   cmd?: string;
@@ -447,6 +449,7 @@ function parse(argv: string[]): Args {
     else if (v === "--no-cache") process.env.PXL_CACHE = "0";
     else if (v === "--gpu") a.gpu = true;
     else if (v === "--gpu-adapter") { a.gpu = true; a.gpuAdapter = val(); }
+    else if (v === "--gpu-list") a.cmd = "gpu-list";
     else if (v === "--colors") a.colors = Number(val());
     else if (v === "--to") {
       const m = /^(\d+)x(\d+)$/.exec(val().trim());
@@ -497,6 +500,26 @@ export function normWinSpec(s: string): string {
 export async function main(argv: string[]): Promise<number> {
   let a: Args;
   try { a = parse(argv); } catch (e) { console.error(wrap(e).message); return 2; }
+  if (a.cmd === "gpu-list") {
+    const info = listGpuAdapters();
+    if (info.error) {
+      console.error(`pxl --gpu-list: ${info.error}`);
+      return 1;
+    }
+    console.log(`addon: ${info.path}`);
+    if (!info.adapters.length) {
+      console.log("no compatible GPU adapters found");
+      return 0;
+    }
+    for (const ad of info.adapters) {
+      const feats = [
+        ad.hasPipelineCache ? "PIPELINE_CACHE" : null,
+        ad.hasF64 ? "SHADER_F64" : null,
+      ].filter(Boolean).join(", ") || "none";
+      console.log(`  [${ad.backend}] ${ad.name} (${ad.deviceType}, features: ${feats})`);
+    }
+    return 0;
+  }
   if (a.cmd === "help") {
     // the reference looked up, not read: an index, or what it says about one name
     console.log(help(a.file, { all: a.all, usage: USAGE }) + (a.file ? "" : "\n\nCommands: pxl build | serve | ascii | list | steps | describe | inspect | edit | check | shot | compare | blind | study | lib | help (pxl --help for their options)"));

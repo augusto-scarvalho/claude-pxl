@@ -379,7 +379,20 @@ fn mesh_shade_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
       sh_rgba[i] = sh_tex_ramps[fc.ramp_off + u32(min(rlen - 1, lv + 1))];
     }
   } else {
-    sh_rgba[i] = sh_tex_ramps[fc.ramp_off + u32(lv)];
+    var tx: i32 = 0;
+    if ((fc.flags & 16u) != 0u) {
+      let bw = i32(fc.tex_wh & 0xFFFFu);
+      let bh = i32(fc.tex_wh >> 16u);
+      let lx = bx - i32(fc.u0);
+      let ly = by - i32(fc.v0);
+      if (lx >= 0 && lx < bw && ly >= 0 && ly < bh) {
+        let bi = u32(ly * bw + lx);
+        let word = sh_tex_ramps[fc.tex_off + (bi >> 2u)];
+        let u = (word >> ((bi & 3u) * 8u)) & 255u;
+        tx = select(i32(u), i32(u) - 256, u >= 128u);
+      }
+    }
+    sh_rgba[i] = sh_tex_ramps[fc.ramp_off + u32(clamp(lv + tx, 0, rlen - 1))];
   }
 }
 

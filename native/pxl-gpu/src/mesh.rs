@@ -230,6 +230,58 @@ struct FinalizeUni {
   _p1: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct SunRasterUni {
+  sun_w: u32,
+  sun_h: u32,
+  tiles_x: u32,
+  tiles_y: u32,
+  sun_who_off: u32,
+  sun_vd_off: u32,
+  sun_va_off: u32,
+  has_veil: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct SunTriDesc {
+  pub who_id: i32,
+  pub mode_flags: u32,
+  pub tex_off: u32,
+  pub tex_wh: u32,
+  pub xa: i32,
+  pub xb: i32,
+  pub ya: i32,
+  pub yb: i32,
+  pub ax: f32,
+  pub ay: f32,
+  pub az: f32,
+  pub bz: f32,
+  pub dz: f32,
+  pub d1x: f32,
+  pub d1y: f32,
+  pub d2x: f32,
+  pub d2y: f32,
+  pub veil: f32,
+  pub su: f32,
+  pub sv: f32,
+  pub a_wx: f32,
+  pub a_wy: f32,
+  pub a_wz: f32,
+  pub u0_f: f32,
+  pub b_wx: f32,
+  pub b_wy: f32,
+  pub b_wz: f32,
+  pub v0_f: f32,
+  pub d_wx: f32,
+  pub d_wy: f32,
+  pub d_wz: f32,
+  pub _p0: f32,
+}
+
+static NEXT_SUN_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
 struct MeshScratch {
   w: u32,
   h: u32,
@@ -244,6 +296,10 @@ struct MeshScratch {
   emit_u32: wgpu::Buffer,
   emit_packed: wgpu::Buffer,
   tile_uv: wgpu::Buffer,
+  sun_lamps: wgpu::Buffer,
+  sun_lamps_cap: u64,
+  sun_map_id: u32,
+  sun_words: usize,
   staging_rgba: wgpu::Buffer,
   staging_depth: wgpu::Buffer,
   staging_emit: wgpu::Buffer,
@@ -253,6 +309,7 @@ struct MeshScratch {
 pub struct MeshPipelines {
   scale_img: wgpu::ComputePipeline,
   raster_faces: wgpu::ComputePipeline,
+  sun_raster: wgpu::ComputePipeline,
   shade_faces: wgpu::ComputePipeline,
   contact_shadows: wgpu::ComputePipeline,
   sprites: wgpu::ComputePipeline,
@@ -302,6 +359,7 @@ impl MeshPipelines {
     Self {
       scale_img: make_pipe(device, &raster_mod, "scale_img", cache),
       raster_faces: make_pipe(device, &raster_mod, "mesh_raster_faces", cache),
+      sun_raster: make_pipe(device, &raster_mod, "sun_raster", cache),
       shade_faces: make_pipe(device, &shade_mod, "mesh_shade_faces", cache),
       contact_shadows: make_pipe(device, &shade_mod, "mesh_contact_shadows", cache),
       sprites: make_pipe(device, &shade_mod, "mesh_sprites", cache),
@@ -361,6 +419,10 @@ fn ensure_mesh_scratch(device: &wgpu::Device, slot: &mut Option<MeshScratch>, w:
     emit_u32: mk_rw("mesh-emit-u32", u32_bytes),
     emit_packed: mk_rw("mesh-emit-packed", emit_packed_bytes),
     tile_uv: mk_rw("mesh-tile-uv", uv_bytes),
+    sun_lamps: mk_rw("mesh-sun-lamps", 64),
+    sun_lamps_cap: 64,
+    sun_map_id: 0,
+    sun_words: 0,
     staging_rgba: mk_stage("mesh-stage-rgba", u32_bytes),
     staging_depth: mk_stage("mesh-stage-depth", u32_bytes),
     staging_emit: mk_stage("mesh-stage-emit", emit_packed_bytes),
@@ -694,6 +756,7 @@ pub fn run_mesh_raster_gpu(
   }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_mesh_finish_gpu(
   ctx: &GpuContext,
   rgba: &mut [u32],
@@ -707,13 +770,15 @@ pub fn run_mesh_finish_gpu(
   faces: &[FaceDesc],
   tex_ramps: &[u32],
   sun_lamps: &[u32],
+  sun_tris: Option<&[SunTriDesc]>,
+  sun_tiles: Option<&[u32]>,
   contact_shadows: &[ContactShadow],
   step_lut: &[u32],
   sprites: &[SpriteDesc],
   sprite_tiles: &[u32],
   sprite_atlas: &[u32],
   latch_for_post: bool,
-) -> Result<u32, String> {
+) -> Result<(u32, u32), String> {
   let w = light_uni.w;
   let h = light_uni.h;
   let n = (w as usize) * (h as usize);
@@ -726,7 +791,7 @@ pub fn run_mesh_finish_gpu(
 
   let mut guard = pipes.scratch.lock().map_err(|_| "mesh scratch poisoned".to_string())?;
   ensure_mesh_scratch(device, &mut guard, w, h);
-  let sc = guard.as_ref().unwrap();
+  let sc = guard.as_mut().unwrap();
 
   // Upload current canvas rgba (sky/background behind mesh)
   queue.write_buffer(&sc.rgba, 0, bytemuck::cast_slice(&rgba[..n]));
@@ -768,14 +833,65 @@ pub fn run_mesh_finish_gpu(
     contents: bytemuck::bytes_of(light_uni),
     usage: wgpu::BufferUsages::UNIFORM,
   });
-  let sun_lamps_buf = if !sun_lamps.is_empty() {
+
+  // Upload shared tex_ramps & sprite_atlas once (reused by sun_raster, shade_faces, and sprites)
+  let tex_ramps_buf = if !tex_ramps.is_empty() {
     Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-      label: Some("mf-sun-lamps"),
-      contents: bytemuck::cast_slice(sun_lamps),
+      label: Some("mf-tex-ramps"),
+      contents: bytemuck::cast_slice(tex_ramps),
       usage: wgpu::BufferUsages::STORAGE,
     }))
   } else {
     None
+  };
+  let sp_atlas_buf = if !sprite_atlas.is_empty() {
+    Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+      label: Some("mf-sp-atlas"),
+      contents: bytemuck::cast_slice(sprite_atlas),
+      usage: wgpu::BufferUsages::STORAGE,
+    }))
+  } else {
+    None
+  };
+
+  // Ensure persistent VRAM `sc.sun_lamps` holds either GPU-rasterized SunMap + lamps, or CPU-uploaded sun_lamps
+  let gpu_sun = sun_tris.is_some() && sun_tiles.is_some() && light_uni.has_sun_map != 0;
+  let need_sun_words = if gpu_sun {
+    (light_uni.lamps_off as usize) + (light_uni.num_lamps as usize) * 8
+  } else {
+    sun_lamps.len()
+  };
+  let need_sun_bytes = (need_sun_words.max(4) * 4) as u64;
+  if sc.sun_lamps_cap < need_sun_bytes {
+    let cap = need_sun_bytes.next_power_of_two().max(64);
+    sc.sun_lamps = device.create_buffer(&wgpu::BufferDescriptor {
+      label: Some("mesh-sun-lamps"),
+      size: cap,
+      usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+      mapped_at_creation: false,
+    });
+    sc.sun_lamps_cap = cap;
+  }
+  let sun_map_id = if gpu_sun {
+    // `sun_lamps` here carries ONLY the packed lamps slice (8 u32s per lamp)
+    if !sun_lamps.is_empty() {
+      queue.write_buffer(
+        &sc.sun_lamps,
+        (light_uni.lamps_off as u64) * 4,
+        bytemuck::cast_slice(sun_lamps),
+      );
+    }
+    let id = NEXT_SUN_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    sc.sun_map_id = id;
+    sc.sun_words = light_uni.lamps_off as usize;
+    id
+  } else {
+    if !sun_lamps.is_empty() {
+      queue.write_buffer(&sc.sun_lamps, 0, bytemuck::cast_slice(sun_lamps));
+    }
+    sc.sun_map_id = 0;
+    sc.sun_words = 0;
+    0
   };
 
   let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -786,27 +902,76 @@ pub fn run_mesh_finish_gpu(
     encoder.clear_buffer(&sc.emit_u32, 0, None);
   }
 
+  // Pass 0: Optional GPU SunMap rasterization directly into `sc.sun_lamps` VRAM buffer
+  let sr_ub;
+  let sr_tris_buf;
+  let sr_tiles_buf;
+  if gpu_sun {
+    let st_tris = sun_tris.unwrap();
+    let st_tiles = sun_tiles.unwrap();
+    let sun_tx = (light_uni.sun_w + 15) / 16;
+    let sun_ty = (light_uni.sun_h + 15) / 16;
+    let sru = SunRasterUni {
+      sun_w: light_uni.sun_w,
+      sun_h: light_uni.sun_h,
+      tiles_x: sun_tx,
+      tiles_y: sun_ty,
+      sun_who_off: light_uni.sun_who_off,
+      sun_vd_off: light_uni.sun_vd_off,
+      sun_va_off: light_uni.sun_va_off,
+      has_veil: light_uni.has_veil,
+    };
+    sr_ub = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+      label: Some("mf-sr-ub"),
+      contents: bytemuck::bytes_of(&sru),
+      usage: wgpu::BufferUsages::UNIFORM,
+    }));
+    sr_tris_buf = if !st_tris.is_empty() {
+      Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("mf-sr-tris"),
+        contents: bytemuck::cast_slice(st_tris),
+        usage: wgpu::BufferUsages::STORAGE,
+      }))
+    } else {
+      None
+    };
+    sr_tiles_buf = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+      label: Some("mf-sr-tiles"),
+      contents: bytemuck::cast_slice(st_tiles),
+      usage: wgpu::BufferUsages::STORAGE,
+    }));
+    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+      label: Some("mf-sr-bg"),
+      layout: &pipes.sun_raster.get_bind_group_layout(0),
+      entries: &[
+        wgpu::BindGroupEntry { binding: 0, resource: sr_ub.as_ref().unwrap().as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 1, resource: sr_tris_buf.as_ref().unwrap_or(&pipes.dummy_f32).as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 2, resource: sr_tiles_buf.as_ref().unwrap().as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 3, resource: tex_ramps_buf.as_ref().unwrap_or(&pipes.dummy_u32).as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 4, resource: sp_atlas_buf.as_ref().unwrap_or(&pipes.dummy_u32).as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 5, resource: sc.sun_lamps.as_entire_binding() },
+      ],
+    });
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+      label: Some("mesh-sun-raster"),
+      timestamp_writes: None,
+    });
+    pass.set_pipeline(&pipes.sun_raster);
+    pass.set_bind_group(0, &bg, &[]);
+    pass.dispatch_workgroups(sun_tx, sun_ty, 1);
+  }
+
   let gx = (w + 15) / 16;
   let gy = (h + 15) / 16;
 
   // Pass 1: Shade faces
   let faces_buf;
-  let tex_ramps_buf;
   if light_uni.has_faces != 0 && !faces.is_empty() {
     faces_buf = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
       label: Some("mf-faces"),
       contents: bytemuck::cast_slice(faces),
       usage: wgpu::BufferUsages::STORAGE,
     }));
-    tex_ramps_buf = if !tex_ramps.is_empty() {
-      Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("mf-tex-ramps"),
-        contents: bytemuck::cast_slice(tex_ramps),
-        usage: wgpu::BufferUsages::STORAGE,
-      }))
-    } else {
-      None
-    };
     let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
       label: Some("mf-shade-bg"),
       layout: &pipes.shade_faces.get_bind_group_layout(0),
@@ -818,7 +983,7 @@ pub fn run_mesh_finish_gpu(
         wgpu::BindGroupEntry { binding: 4, resource: sc.pos.as_entire_binding() },
         wgpu::BindGroupEntry { binding: 5, resource: faces_buf.as_ref().unwrap().as_entire_binding() },
         wgpu::BindGroupEntry { binding: 6, resource: tex_ramps_buf.as_ref().unwrap_or(&pipes.dummy_u32).as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 7, resource: sun_lamps_buf.as_ref().unwrap_or(&pipes.dummy_u32).as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 7, resource: sc.sun_lamps.as_entire_binding() },
       ],
     });
     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -888,7 +1053,6 @@ pub fn run_mesh_finish_gpu(
   // Pass 3: 16x16 tile-binned 3D billboard sprites
   let sp_descs_buf;
   let sp_tiles_buf;
-  let sp_atlas_buf;
   if !sprites.is_empty() {
     sp_descs_buf = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
       label: Some("mf-sp-descs"),
@@ -898,11 +1062,6 @@ pub fn run_mesh_finish_gpu(
     sp_tiles_buf = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
       label: Some("mf-sp-tiles"),
       contents: bytemuck::cast_slice(sprite_tiles),
-      usage: wgpu::BufferUsages::STORAGE,
-    }));
-    sp_atlas_buf = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-      label: Some("mf-sp-atlas"),
-      contents: bytemuck::cast_slice(sprite_atlas),
       usage: wgpu::BufferUsages::STORAGE,
     }));
     let bg0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -916,14 +1075,14 @@ pub fn run_mesh_finish_gpu(
         wgpu::BindGroupEntry { binding: 4, resource: sc.emit_u32.as_entire_binding() },
         wgpu::BindGroupEntry { binding: 5, resource: sp_descs_buf.as_ref().unwrap().as_entire_binding() },
         wgpu::BindGroupEntry { binding: 6, resource: sp_tiles_buf.as_ref().unwrap().as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 7, resource: sp_atlas_buf.as_ref().unwrap().as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 7, resource: sp_atlas_buf.as_ref().unwrap_or(&pipes.dummy_u32).as_entire_binding() },
       ],
     });
     let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
       label: Some("mf-sp-bg1"),
       layout: &pipes.sprites.get_bind_group_layout(1),
       entries: &[
-        wgpu::BindGroupEntry { binding: 0, resource: sun_lamps_buf.as_ref().unwrap_or(&pipes.dummy_u32).as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 0, resource: sc.sun_lamps.as_entire_binding() },
       ],
     });
     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1039,5 +1198,38 @@ pub fn run_mesh_finish_gpu(
     oe[..n].copy_from_slice(&e_bytes[..n]);
   }
 
-  Ok(resident_id)
+  Ok((resident_id, sun_map_id))
+}
+
+/// Lazily hydrate a GPU-resident SunMap back to CPU if a downstream surface()/volume() queries it.
+pub fn read_sun_map_gpu(ctx: &GpuContext, expected_id: u32, out_u32: &mut [u32]) -> Result<bool, String> {
+  if expected_id == 0 {
+    return Ok(false);
+  }
+  let guard = ctx
+    .mesh_pipes
+    .scratch
+    .lock()
+    .map_err(|_| "mesh scratch poisoned".to_string())?;
+  let Some(sc) = guard.as_ref() else {
+    return Ok(false);
+  };
+  if sc.sun_map_id != expected_id || sc.sun_words == 0 || out_u32.len() < sc.sun_words {
+    return Ok(false);
+  }
+  let bytes = (sc.sun_words * 4) as u64;
+  let stg = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+    label: Some("mesh-sun-readback"),
+    size: bytes,
+    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+    mapped_at_creation: false,
+  });
+  let mut enc = ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    label: Some("mesh-sun-readback-enc"),
+  });
+  enc.copy_buffer_to_buffer(&sc.sun_lamps, 0, &stg, 0, bytes);
+  ctx.queue.submit(Some(enc.finish()));
+  let data: Vec<u32> = read_buffer(&ctx.device, &stg, sc.sun_words)?;
+  out_u32[..sc.sun_words].copy_from_slice(&data);
+  Ok(true)
 }

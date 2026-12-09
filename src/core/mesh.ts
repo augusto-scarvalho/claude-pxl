@@ -193,7 +193,8 @@ export interface GpuMeshArgs {
   hasFaces: boolean;
   directDepth: boolean;
   willBuildSunMap: boolean;
-  buildSunMap(uvInit?: [number, number, number, number]): SunMap | undefined;
+  buildSunMap(uvInit?: [number, number, number, number], force?: boolean): SunMap | undefined;
+  setSunMap(m: SunMap): void;
 }
 
 /** Optional GPU hook for drawMesh() on large frames (set by src/node/gpu.ts when --gpu is active). */
@@ -429,11 +430,10 @@ export function drawMesh(c: MeshCanvas, view: unknown, faces: Face[], mats: Reco
   const burn = holes.size ? new Float32Array(W * H) : undefined;
   const canGpu =
     !!gpuMesh.draw &&
-    n >= 65_536 &&
+    n >= 48_000 &&
     !!c.raw &&
     !!c.color &&
     holes.size === 0 &&
-    !Object.values(mats).some((m) => !!m?.texture) &&
     (!L || L.emit.size <= 32);
   if (!canGpu) allocCpuBuffers();
 
@@ -631,8 +631,8 @@ export function drawMesh(c: MeshCanvas, view: unknown, faces: Face[], mats: Reco
       if (flat && !Number.isNaN(z0) && eye[UP] > z0) skipSunMap = true;
     }
   }
-  const buildSunMap = (uvInit?: [number, number, number, number]): SunMap | undefined => {
-    if (sunMap) return sunMap;
+  const buildSunMap = (uvInit?: [number, number, number, number], force = false): SunMap | undefined => {
+    if (sunMap && !force) return sunMap;
     if (skipSunMap) return undefined;
     const seen = (visit: (x: number, y: number, z: number) => void) => {
       if (!uvInit && who && pos) for (let i = 0; i < n; i += 4) if (who[i] >= 0) visit(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
@@ -661,10 +661,14 @@ export function drawMesh(c: MeshCanvas, view: unknown, faces: Face[], mats: Reco
 
   if (canGpu) {
     const [sunE1, sunE2] = sunBasis(sunDir);
+    const setSunMap = (m: SunMap) => {
+      sunMap = m;
+      if (L && hasFaces) L.map = m;
+    };
     const ok = gpuMesh.draw!({
       c, W, H, x0, y0, cam, sunDir, sunE1, sunE2, away, right, front, K, L,
       faces, mats, ramps, normals, lights, texOf, clipped, feet, perM, world, opts,
-      hasFaces, directDepth, willBuildSunMap: !sunMap && !skipSunMap, buildSunMap,
+      hasFaces, directDepth, willBuildSunMap: !sunMap && !skipSunMap, buildSunMap, setSunMap,
     });
     if (ok) return buildPlaced();
     // Clean CPU fallback if GPU dispatch failed: allocate CPU buffers and rasterize faces now

@@ -26,11 +26,27 @@ export interface GifOpts {
   onInfo?: (info: { frames: number; unique: number }) => void;
 }
 
+/** Optional GPU+native GIF encoder hook installed by node/gpu.ts when `--gpu` is active. */
+export const gpuGif: {
+  encode?: (frames: GifFrame[], opts: GifOpts) => Buffer | undefined;
+} = {};
+
 /**
  * The frames given at once, or made on demand: a function giving them afresh at each call (twice: the colors, then the
  * encoding), each frame read before the next is asked for, so one may be drawn over the one before (playAll's).
  */
 export function encodeGif(frames: GifFrame[] | (() => Iterable<GifFrame>), opts: GifOpts = {}): Buffer {
+  if (gpuGif.encode && Array.isArray(frames) && frames.length > 0 && (!opts.palette || opts.palette.length <= 255)) {
+    let totalPx = 0, hasChanged = false;
+    for (let i = 0; i < frames.length; i++) {
+      if (frames[i].changed) { hasChanged = true; break; }
+      totalPx += frames[i].img.w * frames[i].img.h;
+    }
+    if (!hasChanged && totalPx >= 262_144) {
+      const res = gpuGif.encode(frames, opts);
+      if (res) return res;
+    }
+  }
   const S = Math.max(1, Math.floor(opts.scale ?? 1));
   const each = typeof frames === "function" ? frames : () => frames;
   const copy = each === frames, { w: rw, h: rh, transparent, counts, repeat, ms } = scan(each, copy, false) ?? scan(each, copy, true)!;

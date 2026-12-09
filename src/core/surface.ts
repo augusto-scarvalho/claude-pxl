@@ -173,6 +173,44 @@ function finite(C: { lo: V3; hi: V3 }) {
   if (![...C.lo, ...C.hi].every(Number.isFinite)) throw new PxError("surface: the field goes on without end (a plane): intersect it with something that ends (sdf.box(...).intersect(sdf.plane()))");
 }
 
+/** Zero-allocation ray-AABB slab test that writes `[ox, oy, oz, dx, dy, dz, t0, t1, e]` into `out[off..off+8]`. */
+function slabInto(
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+  lo: V3, hi: V3,
+  persp: boolean,
+  near: (t: number) => number,
+  out: Float64Array,
+  off: number,
+): boolean {
+  let t0 = -Infinity, t1 = Infinity;
+  if (Math.abs(dx) < 1e-12) { if (ox < lo[0] || ox > hi[0]) return false; }
+  else {
+    const a = (lo[0] - ox) / dx, b = (hi[0] - ox) / dx;
+    if (a < b) { if (a > t0) t0 = a; if (b < t1) t1 = b; }
+    else { if (b > t0) t0 = b; if (a < t1) t1 = a; }
+  }
+  if (Math.abs(dy) < 1e-12) { if (oy < lo[1] || oy > hi[1]) return false; }
+  else {
+    const a = (lo[1] - oy) / dy, b = (hi[1] - oy) / dy;
+    if (a < b) { if (a > t0) t0 = a; if (b < t1) t1 = b; }
+    else { if (b > t0) t0 = b; if (a < t1) t1 = a; }
+  }
+  if (Math.abs(dz) < 1e-12) { if (oz < lo[2] || oz > hi[2]) return false; }
+  else {
+    const a = (lo[2] - oz) / dz, b = (hi[2] - oz) / dz;
+    if (a < b) { if (a > t0) t0 = a; if (b < t1) t1 = b; }
+    else { if (b > t0) t0 = b; if (a < t1) t1 = a; }
+  }
+  if (!(t0 <= t1)) return false;
+  out[off] = ox; out[off + 1] = oy; out[off + 2] = oz;
+  out[off + 3] = dx; out[off + 4] = dy; out[off + 5] = dz;
+  out[off + 6] = persp && t0 < 0.05 ? 0.05 : t0;
+  out[off + 7] = t1;
+  out[off + 8] = near(t0 > 0.05 ? t0 : 0.05);
+  return true;
+}
+
 /** Where a ray o + d t enters and leaves a box, or null. */
 export function slab(o: number[], d: number[], lo: V3, hi: V3): [number, number] | null {
   let t0 = -Infinity, t1 = Infinity;
@@ -333,19 +371,15 @@ export function collectSurfaceRays(
   const GW = Math.ceil(bx1 / K) - gx0, GH = Math.ceil(by1 / K) - gy0;
   if (GW <= 0 || GH <= 0) return undefined;
   const all = new Float64Array(GW * GH * 9);
+  const rayInto = cam.rayInto;
   let n = 0;
-  for (let gy = 0; gy < GH; gy++)
+  const halfK = K / 2;
+  for (let gy = 0; gy < GH; gy++) {
+    const py = (gy0 + gy) * K + halfK;
     for (let gx = 0; gx < GW; gx++) {
-      const a = ray((gx0 + gx) * K + K / 2, (gy0 + gy) * K + K / 2);
-      const s = a && slab(a.o, a.d, lo, hi);
-      if (!a || !s) continue;
-      all.set(a.o, n);
-      all.set(a.d, n + 3);
-      all[n + 6] = Math.max(s[0], persp ? 0.05 : -Infinity);
-      all[n + 7] = s[1];
-      all[n + 8] = near(Math.max(s[0], 0.05));
-      n += 9;
+      if (rayInto((gx0 + gx) * K + halfK, py, lo, hi, all, n)) n += 9;
     }
+  }
   if (n === 0) return undefined;
   return { rays: all.slice(0, n), light: L, soft: o.soft ?? 0, shadows: o.shadows !== false, ao: (o.ao ?? 0.5) > 0, N: GW * GH };
 }
@@ -503,6 +537,8 @@ export const clockOf = (c: SurfaceCanvas): Clock => ({ t: c.t, phase: c.frames >
 export interface ViewCam {
   W: number; H: number; x0: number; y0: number;
   ray(cx: number, cy: number): { o: V3; d: V3 } | null;
+  /** Zero-allocation ray + AABB slab writer directly into `out[off..off+8]`. */
+  rayInto(cx: number, cy: number, lo: V3, hi: V3, out: Float64Array, off: number): boolean;
   axisDepth(p: V3): number;
   toScreen(p: V3): [number, number] | null;
   near(t: number): number;
@@ -514,6 +550,7 @@ export interface ViewCam {
 export function viewOf(c: SurfaceCanvas, o: SurfaceOpts & { px?: number }, lo: V3, hi: V3, cell: V3 | undefined, who: string, persp: boolean, K: number, origin: unknown): ViewCam {
   const W = c.img.w, H = c.img.h, x0 = -c.ox, y0 = -c.oy;
   let ray: (cx: number, cy: number) => { o: V3; d: V3 } | null;
+  let rayInto: (cx: number, cy: number, lo: V3, hi: V3, out: Float64Array, off: number) => boolean;
   let R: V3, U: V3, F: V3, at: V3 = [0, 0, 0], axisDepth: (p: V3) => number, toScreen: (p: V3) => [number, number] | null, lx = 0, ly = 0, scale = 0;
   // how near the march must come: a fraction of a cell, which through a camera grows with the distance
   let near: (t: number) => number;
@@ -525,13 +562,23 @@ export function viewOf(c: SurfaceCanvas, o: SurfaceOpts & { px?: number }, lo: V
     at = (o.at ?? [0, 0, 0]) as V3;
     eye = [-at[0], -at[1], P.eye - at[2]];
     const E = eye;
+    const vp = Pp.vp, invFocal = 1 / Pp.focal;
+    const cosY = Math.cos(Pp.yaw * RAD), sinY = Math.sin(Pp.yaw * RAD);
+    const cp = Math.cos(Pp.pitch * RAD), sp = Math.sin(Pp.pitch * RAD);
+    const ex = E[0], ey = E[1], ez = E[2];
     F = unit(P.ray(P.vp - 0.5, cy - 0.5));
-    R = unit([Math.cos(P.yaw * RAD), -Math.sin(P.yaw * RAD), 0]);
+    R = unit([cosY, -sinY, 0]);
     U = [R[1] * F[2] - R[2] * F[1], R[2] * F[0] - R[0] * F[2], R[0] * F[1] - R[1] * F[0]];
     ray = (cx, cy2) => ({ o: E, d: Pp.ray(cx - 0.5, cy2 - 0.5) as V3 });
     axisDepth = (p) => dot([p[0] - E[0], p[1] - E[1], p[2] - E[2]], F);
     toScreen = (p) => (axisDepth(p) > 0.05 ? Pp.ground(p[0] + at[0], p[1] + at[1], p[2] + at[2]) : null);
-    near = (t) => Math.max(0.002, (0.3 * K * t) / Pp.focal);
+    near = (t) => Math.max(0.002, (0.3 * K * t) * invFocal);
+    rayInto = (cx, cy2, lo, hi, out, off) => {
+      const a = (cx - vp) * invFocal, b = (cy - cy2) * invFocal;
+      const h = cp - b * sp, u = sp + b * cp;
+      const invL = 1 / Math.hypot(a, h, u);
+      return slabInto(ex, ey, ez, (a * cosY + h * sinY) * invL, (h * cosY - a * sinY) * invL, u * invL, lo, hi, true, near, out, off);
+    };
   } else {
     const pr = projection(o.view, o.ppm, o.px, cell, who), ppm = pr.k, { a, b, D } = pr;
     ({ R, U, F } = pr);
@@ -540,31 +587,43 @@ export function viewOf(c: SurfaceCanvas, o: SurfaceOpts & { px?: number }, lo: V
     const [ox, oy] = (origin ?? [W / 2 + x0, H + y0]) as number[];
     const world = o.at?.length === 3 ? (o.at as V3) : undefined, [ax, ay] = world ? [ox + dot(world, a), oy + dot(world, b)] : ((o.at ?? [ox, oy]) as number[]);
     const lift = world ? dot(world, D) : 0, back = Math.max(...corners(lo, hi).map((p) => Math.abs(dot(p, F)))) + 1;
+    near = () => 0.3 / ppm;
     if (!pr.grid) {
+      const invPpm = 1 / ppm;
+      const rx = R[0], ry = R[1], rz = R[2], ux = U[0], uy = U[1], uz = U[2], fx = F[0], fy = F[1], fz = F[2];
+      const bx = fx * back, by = fy * back, bz = fz * back;
       ray = (cx, cy) => {
-        const u = (cx - ax) / ppm, v = (ay - cy) / ppm;
-        return { o: [R[0] * u + U[0] * v - F[0] * back, R[1] * u + U[1] * v - F[1] * back, R[2] * u + U[2] * v - F[2] * back], d: F };
+        const u = (cx - ax) * invPpm, v = (ay - cy) * invPpm;
+        return { o: [rx * u + ux * v - bx, ry * u + uy * v - by, rz * u + uz * v - bz], d: F };
+      };
+      rayInto = (cx, cy, lo2, hi2, out, off) => {
+        const u = (cx - ax) * invPpm, v = (ay - cy) * invPpm;
+        return slabInto(rx * u + ux * v - bx, ry * u + uy * v - by, rz * u + uz * v - bz, fx, fy, fz, lo2, hi2, false, near, out, off);
       };
       toScreen = (p) => [ax + dot(p, R) * ppm, ay - dot(p, U) * ppm];
     } else {
       // a point on the ray: in the plane of a and b, where it lands on (u, v)
-      const aa = dot(a, a), ab = dot(a, b), bb = dot(b, b), det = aa * bb - ab * ab;
+      const aa = dot(a, a), ab = dot(a, b), bb = dot(b, b), det = aa * bb - ab * ab, invDet = 1 / det;
+      const dx = D[0], dy = D[1], dz = D[2], bx = dx * back, by = dy * back, bz = dz * back;
       ray = (cx, cy) => {
-        const u = cx - ax, v = cy - ay, al = (u * bb - v * ab) / det, be = (v * aa - u * ab) / det;
-        return { o: [a[0] * al + b[0] * be - D[0] * back, a[1] * al + b[1] * be - D[1] * back, a[2] * al + b[2] * be - D[2] * back], d: D };
+        const u = cx - ax, v = cy - ay, al = (u * bb - v * ab) * invDet, be = (v * aa - u * ab) * invDet;
+        return { o: [a[0] * al + b[0] * be - bx, a[1] * al + b[1] * be - by, a[2] * al + b[2] * be - bz], d: D };
+      };
+      rayInto = (cx, cy, lo2, hi2, out, off) => {
+        const u = cx - ax, v = cy - ay, al = (u * bb - v * ab) * invDet, be = (v * aa - u * ab) * invDet;
+        return slabInto(a[0] * al + b[0] * be - bx, a[1] * al + b[1] * be - by, a[2] * al + b[2] * be - bz, dx, dy, dz, lo2, hi2, false, near, out, off);
       };
       toScreen = (p) => [ax + dot(p, a), ay + dot(p, b)];
     }
     // (the depth from the plane through its origin across the view: things drawn on one canvas at
     // their own px `at` stand as if side by side; at [x, y, z] m, at their depths in one world)
     axisDepth = lift ? (p) => dot(p, F) + lift : (p) => dot(p, F);
-    near = () => 0.3 / ppm;
   }
   const L = unit(o.light ?? [-0.55 * R[0] + 0.55 * U[0] - 0.6 * F[0], -0.55 * R[1] + 0.55 * U[1] - 0.6 * F[1], -0.55 * R[2] + 0.55 * U[2] - 0.6 * F[2]]);
   if (o.light !== undefined && !(Array.isArray(o.light) && o.light.length === 3 && o.light.every(Number.isFinite) && Math.hypot(...o.light) > 0)) throw new PxError(`${who}: light is the way toward it, [x, y, z], got ${JSON.stringify(o.light)}`);
   // which way the light is on the picture: the contour on that side is lit, the other outlined
   lx = dot(L, R); ly = -dot(L, U);
-  return { W, H, x0, y0, ray, axisDepth, toScreen, near, R, U, F, at, L, lx, ly, scale, P, eye };
+  return { W, H, x0, y0, ray, rayInto, axisDepth, toScreen, near, R, U, F, at, L, lx, ly, scale, P, eye };
 
 }
 
@@ -690,7 +749,7 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
   // what the march found, kept under the field's key and these rays (kept): read back, or kept once made
   // (each cell aimed once: its ray, and its nine numbers in `rays`, the trace's key; the hits read back, or all
   // marched here, timed as one: the cells below then take theirs in order, shading as they did)
-  let hits: Float64Array | undefined, gn: Float32Array | undefined, gsh: Uint8Array | undefined, gao: Float32Array | undefined, cells: (typeof ar | undefined)[] | undefined, rays: Float64Array | undefined, ri = 0;
+  let hits: Float64Array | undefined, gn: Float32Array | undefined, gsh: Uint8Array | undefined, gao: Float32Array | undefined, cellMask: Uint8Array | undefined, rays: Float64Array | undefined, ri = 0;
   // (and with them, at each hit in order, what of its shade is the field's alone (T.own): its normal and the joins'
   // choices, read back (kn, kw), or worked out as shade() does, timed, and kept with the hits after the cells below)
   let kn: Float64Array | undefined, kw: Slots | undefined, keepHits: (() => void) | undefined, hi = 0, ownMs = 0;
@@ -706,18 +765,23 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
   const wantGpu = !!T.sdf && !!spread.gpu && (N >= SPREAD_MIN || !!preList);
   let w0 = big && !wantGpu && spread.timed ? performance.now() : 0, k: ReturnType<NonNullable<typeof kept.trace>> = undefined;
   if (key || many || wantGpu) {
-    const all = new Float64Array(GW * GH * 9), rs: typeof cells = new Array(GW * GH);
+    const all = new Float64Array(GW * GH * 9), mask = new Uint8Array(GW * GH);
+    const rayInto = cam.rayInto, halfK = K / 2;
     let n = 0;
-    for (let gy = 0; gy < GH; gy++) for (let gx = 0; gx < GW; gx++) if (aim(gx, gy)) {
-      rs[gy * GW + gx] = ar!;
-      all.set(ar!.o, n); all.set(ar!.d, n + 3); all[n + 6] = at0; all[n + 7] = at1; all[n + 8] = ae;
-      n += 9;
+    for (let gy = 0; gy < GH; gy++) {
+      const py = (gy0 + gy) * K + halfK, row = gy * GW;
+      for (let gx = 0; gx < GW; gx++) {
+        if (rayInto((gx0 + gx) * K + halfK, py, T.lo, T.hi, all, n)) {
+          mask[row + gx] = 1;
+          n += 9;
+        }
+      }
     }
     const mine = all.slice(0, n);
     k = key ? kept.trace!(key, mine) : undefined;
     if (k || many || wantGpu) {
       if (k) intact();
-      cells = rs; rays = mine;
+      cellMask = mask; rays = mine;
       // (read back only whole: a hit's three numbers and its joins' choices for each hit, or all of it made again)
       const S = T.own!.slots, H = k?.t?.length === n / 9 ? hitsIn(k.t) : -1;
       if (H >= 0 && k!.n?.length === 3 * H && k!.w?.length === S * H) { hits = k!.t; kn = k!.n; kw = k!.w; w0 = 0; }
@@ -742,8 +806,14 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
         if (gs) { hits = gs.t; gn = gs.n; gsh = gs.shadow; gao = gs.ao; w0 = 0; }
         else if (s) hits = s.t;
         else {
-          const t = (hits = new Float64Array(n / 9));
-          for (let i = 0, j = 0; i < rs.length; i++) { const a = rs[i]; if (a) { t[j] = T.hit(a.o, a.d, mine[9 * j + 6], mine[9 * j + 7], mine[9 * j + 8]); j++; } }
+          const cnt = n / 9, t = (hits = new Float64Array(cnt));
+          const o3: V3 = [0, 0, 0], d3: V3 = [0, 0, 0];
+          for (let j = 0; j < cnt; j++) {
+            const b = j * 9;
+            o3[0] = mine[b]; o3[1] = mine[b + 1]; o3[2] = mine[b + 2];
+            d3[0] = mine[b + 3]; d3[1] = mine[b + 4]; d3[2] = mine[b + 5];
+            t[j] = T.hit(o3, d3, mine[b + 6], mine[b + 7], mine[b + 8]);
+          }
           ms = performance.now() - m0;
         }
         if (k) {
@@ -775,12 +845,23 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
   const hit = left ? (q: V3, w: V3, a: number, b: number, e: number) => { const m0 = performance.now(), t = T.hit(q, w, a, b, e); marched += performance.now() - m0; return t; } : T.hit;
   for (let gy = 0; gy < GH; gy++)
     for (let gx = 0; gx < GW; gx++) {
-      let r: typeof ar, e: number, t: number, rIdx = -1;
-      if (hits) { const a = cells![gy * GW + gx]; if (!a) continue; r = a; rIdx = ri++; e = rays![9 * rIdx + 8]; t = hits[rIdx]; }
-      else { if (!aim(gx, gy)) continue; r = ar!; e = ae; t = hit(r.o, r.d, at0, at1, e); }
+      let ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, e: number, t: number, rIdx = -1;
+      if (hits) {
+        if (!cellMask![gy * GW + gx]) continue;
+        rIdx = ri++;
+        const b = 9 * rIdx;
+        ox = rays![b]; oy = rays![b + 1]; oz = rays![b + 2];
+        dx = rays![b + 3]; dy = rays![b + 4]; dz = rays![b + 5];
+        e = rays![b + 8]; t = hits[rIdx];
+      } else {
+        if (!aim(gx, gy)) continue;
+        ox = ar!.o[0]; oy = ar!.o[1]; oz = ar!.o[2];
+        dx = ar!.d[0]; dy = ar!.d[1]; dz = ar!.d[2];
+        e = ae; t = hit(ar!.o, ar!.d, at0, at1, e);
+      }
       const cx = (gx0 + gx) * K + K / 2, cy = (gy0 + gy) * K + K / 2;
       if (t < 0) continue;
-      const p: V3 = [r.o[0] + r.d[0] * t, r.o[1] + r.d[1] * t, r.o[2] + r.d[2] * t], i = gy * GW + gx;
+      const p: V3 = [ox + dx * t, oy + dy * t, oz + dz * t], i = gy * GW + gx;
       depth[i] = axisDepth(p);
       // drawn already nearer the eye (mesh()'s depth): there, but hidden
       if (vis) { const q = c.index(cx - K / 2, cy - K / 2); if (q >= 0 && vis[q] < depth[i]) hidden[i] = 1; }
@@ -812,8 +893,9 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
       let lv = 0.1 + 0.65 * sun + 0.2 * (0.5 + 0.5 * n[2]) - aoK * 0.35 * Math.max(0, Math.min(1, occ));
       if (shines[k] > 0) {
         // the light mirrored by the surface, toward the eye: a glint
-        const dn = dot(r.d, n), rf: V3 = [r.d[0] - 2 * dn * n[0], r.d[1] - 2 * dn * n[1], r.d[2] - 2 * dn * n[2]];
-        if (sun > 0) lv += shines[k] * Math.max(0, dot(rf, L)) ** 12;
+        const dn = dx * n[0] + dy * n[1] + dz * n[2];
+        const rfl = (dx - 2 * dn * n[0]) * L[0] + (dy - 2 * dn * n[1]) * L[1] + (dz - 2 * dn * n[2]) * L[2];
+        if (sun > 0 && rfl > 0) lv += shines[k] * rfl ** 12;
       }
       // needles in strokes: the sunlit part a step lighter in bands across the way round the upright
       if (strokes[k] > 0 && sun > 0.15 && lv < 0.85) {
