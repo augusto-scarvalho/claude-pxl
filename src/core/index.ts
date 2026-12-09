@@ -10,6 +10,8 @@ export * from "./trace.ts";
 export * from "./project.ts";
 export * from "./render.ts";
 export * from "./godot.ts";
+export * from "./form.ts";
+export * from "./inked.ts";
 export * from "./light.ts";
 export * from "./glow.ts";
 export * from "./normals.ts";

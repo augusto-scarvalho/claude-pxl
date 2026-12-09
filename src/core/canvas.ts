@@ -3,7 +3,9 @@ import { Img, clearVram, parseBlob } from "./image.ts";
 import type { Palette, Resolved } from "./palette.ts";
 import { PxError } from "./errors.ts";
 import { glyph, lineWidth } from "./font.ts";
-import type { BubbleOpts, BumpOpts, LampOpts, PlaceOpts, PoseOpts, RelightOpts, ScatterOpts, TextOpts, TileLayer, Timeline, TilemapOpts, WireOpts } from "./model.ts";
+import type { BubbleOpts, BumpOpts, FormOpts, IsoOpts, LampOpts, PlaceOpts, PoseOpts, RelightOpts, ScatterOpts, TextOpts, TileLayer, Timeline, TilemapOpts, WireOpts } from "./model.ts";
+import { applyForm } from "./form.ts";
+import { followInk } from "./inked.ts";
 import { bump, dirOf, setNormal } from "./normals.ts";
 import { LOOKS, dissolveChar, dissolveEdge, lightestOf, runEffect } from "./effects.ts";
 import { type SmokeOpts, drawSmoke, inMeters } from "./smoke.ts";
@@ -139,6 +141,7 @@ export class Canvas {
   /** The asset drawn on it and where it is defined: a warning from inside a function still says where. */
   owner?: { name: string; loc?: string };
   private clipPred?: Pred;
+  private deformFn?: (x: number, y: number) => [number, number];
   /** Nesting depth of op calls (internal). */
   _depth = 0;
   private rev?: Map<Color, string>;
@@ -183,6 +186,13 @@ export class Canvas {
     if (c === null) return false;
     x = Math.floor(x);
     y = Math.floor(y);
+    if (this.deformFn) {
+      const p = this.deformFn(x, y);
+      if (!Array.isArray(p) || p.length !== 2 || !Number.isFinite(p[0]) || !Number.isFinite(p[1]))
+        throw new PxError(`deform: map(x, y) must return [x, y], got ${JSON.stringify(p)} at ${x}, ${y}`);
+      x = Math.floor(p[0]);
+      y = Math.floor(p[1]);
+    }
     if (this.clipPred && !this.clipPred(x, y)) return false;
     const i = this.index(x, y);
     if (i < 0) return false;
@@ -212,7 +222,7 @@ export class Canvas {
    * edge that wraps, else only those inside. A shape far off the picture then costs nothing.
    */
   span(lo: number, hi: number, axis: "x" | "y"): [number, number] {
-    if (this.wrap?.[axis]) return [lo, hi];
+    if (this.wrap?.[axis] || this.deformFn) return [lo, hi];
     const o = axis === "x" ? this.ox : this.oy, n = axis === "x" ? this.img.w : this.img.h;
     return [Math.max(lo, -o), Math.min(hi, n - o)];
   }
@@ -367,6 +377,25 @@ export class Canvas {
     try { fn(this); } finally { this.clipPred = prev; }
   }
 
+  /**
+   * Run `fn` with every plotted pixel moved by `map(x, y) -> [x', y']` (lean a torso, squash/stretch,
+   * shear or bob a sub-part without redrawing it). Nests (inner map runs first); `clip` tests the moved pixel.
+   */
+  deform(map: (x: number, y: number) => [number, number], fn: (c: Canvas) => void): void {
+    if (typeof map !== "function" || typeof fn !== "function")
+      throw new PxError("deform((x, y) => [x, y], (c) => { ... })");
+    const prev = this.deformFn;
+    this.deformFn = prev
+      ? (x, y) => {
+          const p = map(x, y);
+          if (!Array.isArray(p) || p.length !== 2 || !Number.isFinite(p[0]) || !Number.isFinite(p[1]))
+            throw new PxError(`deform: map(x, y) must return [x, y], got ${JSON.stringify(p)} at ${x}, ${y}`);
+          return prev(Math.floor(p[0]), Math.floor(p[1]));
+        }
+      : map;
+    try { fn(this); } finally { this.deformFn = prev; }
+  }
+
   // ---------------------------------------------------------------- shapes
 
   px(x: number, y: number, c: string): void {
@@ -487,11 +516,63 @@ export class Canvas {
   /** Filled polygon [x0,y0, x1,y1, ...] with vertices on pixel corners. */
   poly(pts: number[], c: string): void {
     if (!Array.isArray(pts) || pts.length < 6 || pts.length % 2) throw new PxError("poly needs [x0,y0, x1,y1, x2,y2, ...]");
-    const col = this.color(c), b = polyBounds(pts), n = pts.length / 2;
+    this.polyColor(pts, this.color(c));
+  }
+
+  /** Filled organic shape: closed smooth Catmull-Rom curve through [x0,y0, ...]; repeat a vertex for a sharp corner. */
+  blob(pts: number[], c: string): void {
+    if (!Array.isArray(pts) || pts.length < 6 || pts.length % 2) throw new PxError("blob needs [x0,y0, x1,y1, x2,y2, ...] (at least 3 points)");
+    const P: [number, number][] = [];
+    for (let i = 0; i < pts.length; i += 2) P.push([pts[i], pts[i + 1]]);
+    const n = P.length, at = (i: number) => P[(i + n) % n];
+    const flat: number[] = [];
+    for (let s = 0; s < n; s++) {
+      const [p0, p1, p2, p3] = [at(s - 1), at(s), at(s + 1), at(s + 2)];
+      const steps = Math.max(1, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) * 3));
+      for (let k = 0; k < steps; k++) {
+        const t = k / steps, t2 = t * t, t3 = t2 * t;
+        const f = (a: number, b: number, c2: number, d: number) =>
+          0.5 * (2 * b + (c2 - a) * t + (2 * a - 5 * b + 4 * c2 - d) * t2 + (3 * b - a - 3 * c2 + d) * t3);
+        flat.push(f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1]));
+      }
+    }
+    this.polyColor(flat, this.color(c));
+  }
+
+  /**
+   * 2:1 isometric block in tile units: x runs lower-right, y lower-left, z up; w x d x h tiles;
+   * `c` is the top face color, left/right auto-step 1 and 2 shades darker along its ramp unless overridden.
+   */
+  isobox(x: number, y: number, z: number, w: number, d: number, h: number, c: string, opts: IsoOpts = {}): void {
+    const s = opts.size ?? 16, [ox, oy] = opts.at ?? [0, 0];
+    if (!(s > 0)) throw new PxError(`isobox size must be > 0, got ${s}`);
+    const P = (X: number, Y: number, Z: number) => [ox + ((X - Y) * s) / 2, oy + ((X + Y) * s) / 4 - (Z * s) / 2];
+    const top = this.color(c);
+    const darker = (steps: number): Resolved => {
+      let col = top;
+      try {
+        const m = this.pal.stepMap(-1);
+        for (let i = 0; i < steps; i++) col = col === null ? null : m.get(col) ?? col;
+      } catch {
+        return top;
+      }
+      return col;
+    };
+    const left = opts.left !== undefined ? this.color(opts.left) : darker(1);
+    const right = opts.right !== undefined ? this.color(opts.right) : darker(2);
+    const topC = opts.top !== undefined ? this.color(opts.top) : top;
+    const face = (pts: number[][], col: Resolved) => { if (col !== null) this.polyColor(pts.flat(), col); };
+    if (h > 0) {
+      face([P(x, y + d, z), P(x + w, y + d, z), P(x + w, y + d, z + h), P(x, y + d, z + h)], left);
+      face([P(x + w, y, z), P(x + w, y + d, z), P(x + w, y + d, z + h), P(x + w, y, z + h)], right);
+    }
+    face([P(x, y, z + h), P(x + w, y, z + h), P(x + w, y + d, z + h), P(x, y + d, z + h)], topC);
+  }
+
+  private polyColor(pts: number[], col: Resolved): void {
+    if (col === null) return;
+    const b = polyBounds(pts), n = pts.length / 2;
     const [y0, y1] = this.span(Math.floor(b.y0), Math.ceil(b.y1), "y"), [x0, x1] = this.span(Math.floor(b.x0), Math.ceil(b.x1), "x");
-    // a row at a time: where its middle crosses the edges, worked out as inPoly does, sorted; a pixel is
-    // inside when an odd number of them lie right of its middle (inPoly's answer, without asking every
-    // edge for every pixel)
     const at: number[] = [];
     for (let y = y0; y < y1; y++) {
       const yc = y + 0.5;
@@ -605,11 +686,31 @@ export class Canvas {
   recolor(map: Record<string, string>, where?: Region, density: number | ((x: number, y: number) => number) = 1): void {
     const { "*": any, ...rest } = map;
     const m = this.swapMap(rest);
+    followInk(m);
     if (any !== undefined) {
       const to = this.color(any);
       if (to !== null) for (const c of new Set(this.img.data)) if (c !== TRANSPARENT && !m.has(c)) m.set(c, to);
     }
     this.remap(m, where, 1, density);
+  }
+
+  /** Cel-style 2D form shading along ramps on opaque pixels matching `on` / `where` (and active clip). */
+  form(opts: FormOpts = {}): void {
+    const ok = regionPred(opts.where), keys = this.maskAt(opts.on);
+    const { w, h, data } = this.img;
+    const mask = new Uint8Array(w * h);
+    let any = false;
+    for (let y = -this.oy; y < h - this.oy; y++) {
+      for (let x = -this.ox; x < w - this.ox; x++) {
+        if (!ok(x, y) || !keys(x, y)) continue;
+        if (this.clipPred && !this.clipPred(x, y)) continue;
+        const i = this.index(x, y);
+        if (i >= 0 && data[i] !== TRANSPARENT) { mask[i] = 1; any = true; }
+      }
+    }
+    if (!any) return;
+    applyForm(this.img, mask, this.pal, opts);
+    clearVram(this.img);
   }
 
   /** Step colors darker along the palette ramps inside a region. */
@@ -2384,8 +2485,8 @@ const TUFTS = [`
 
 /** Ops callable from art files; each top-level call can be traced as one painting step. */
 export const OPS = [
-  "px", "closeLine", "rect", "box", "line", "curve", "hline", "vline", "ellipse", "circ", "ring", "arc", "poly", "fill",
-  "dither", "grad", "noise", "recolor", "shade", "light", "relight", "rampmap", "foliage", "warp", "effect",
+  "px", "closeLine", "rect", "box", "line", "curve", "hline", "vline", "ellipse", "circ", "ring", "arc", "poly", "blob", "isobox", "fill",
+  "dither", "grad", "noise", "recolor", "shade", "light", "relight", "form", "rampmap", "foliage", "warp", "effect",
   "stamp", "tile", "pattern", "panel", "tilemap", "scatter", "grid", "runs", "wire", "text", "bubble", "cells", "lamp", "bump", "normals", "pose", "plane", "terrain", "solids", "shadows", "mesh", "sprites3d", "surface", "voxels", "volume", "splats", "decal", "draw3d", "capsule", "flame", "scroll", "clouds", "plume", "smoke", "weather", "particles", "trail", "cast", "shake",
 ] as const;
 export type OpName = (typeof OPS)[number];

@@ -35,6 +35,38 @@ export function dirOf(ch: string): [number, number, number] | null | "none" {
   return d;
 }
 
+/** Height field over `mask` (w x h) for "bevel" or "dome" shapes, shared by bump() and applyForm(). */
+export function heightField(mask: Uint8Array, w: number, h: number, shape: "bevel" | "dome", bw = 2): Float32Array {
+  const n = w * h, ht = new Float32Array(n);
+  const d = distance(mask, w, h);
+  if (shape === "bevel") {
+    const wClamp = Math.max(1, bw);
+    for (let i = 0; i < n; i++) ht[i] = Math.min(d[i], wClamp);
+  } else {
+    // Per blob: a circular profile over its own deepest distance.
+    const blob = new Int32Array(n).fill(-1), peak: number[] = [];
+    for (let s = 0; s < n; s++) {
+      if (!mask[s] || blob[s] >= 0) continue;
+      const id = peak.length, stack = [s];
+      let top = 0;
+      blob[s] = id;
+      while (stack.length) {
+        const i = stack.pop()!, x = i % w;
+        top = Math.max(top, d[i]);
+        for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w])
+          if (j >= 0 && j < n && mask[j] && blob[j] < 0) { blob[j] = id; stack.push(j); }
+      }
+      peak.push(top);
+    }
+    for (let i = 0; i < n; i++) {
+      if (!mask[i]) continue;
+      const R = peak[blob[i]], t = 1 - d[i] / (R + 0.5);
+      ht[i] = (R + 0.5) * Math.sqrt(Math.max(0, 1 - t * t));
+    }
+  }
+  return ht;
+}
+
 /**
  * Generate normals over `mask` pixels from a height field:
  * - "bevel": edges slope down over `w` px, flat top (bricks, panels, buttons)
@@ -49,40 +81,16 @@ export function bump(img: Img, mask: Uint8Array, o: BumpOpts): void {
   if (shape === "hybrid") return hybrid(img, mask, o);
   const own = HYBRID_OPTS.filter((k) => o[k] !== undefined);
   if (own.length) throw new PxError(`bump: ${own.join(", ")} only shape "hybrid" reads; "${shape}" ignores it`);
-  const ht = new Float32Array(n);
+  let ht: Float32Array;
   if (shape === "luma") {
+    ht = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       if (!mask[i]) continue;
       const c = img.data[i];
       ht[i] = (0.3 * (c >>> 24) + 0.59 * ((c >>> 16) & 255) + 0.11 * ((c >>> 8) & 255)) / 255 * 4;
     }
   } else if (shape === "bevel" || shape === "dome") {
-    const d = distance(mask, w, h);
-    if (shape === "bevel") {
-      const bw = Math.max(1, o.w ?? 2);
-      for (let i = 0; i < n; i++) ht[i] = Math.min(d[i], bw);
-    } else {
-      // Per blob: a circular profile over its own deepest distance.
-      const blob = new Int32Array(n).fill(-1), peak: number[] = [];
-      for (let s = 0; s < n; s++) {
-        if (!mask[s] || blob[s] >= 0) continue;
-        const id = peak.length, stack = [s];
-        let top = 0;
-        blob[s] = id;
-        while (stack.length) {
-          const i = stack.pop()!, x = i % w;
-          top = Math.max(top, d[i]);
-          for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w])
-            if (j >= 0 && j < n && mask[j] && blob[j] < 0) { blob[j] = id; stack.push(j); }
-        }
-        peak.push(top);
-      }
-      for (let i = 0; i < n; i++) {
-        if (!mask[i]) continue;
-        const R = peak[blob[i]], t = 1 - d[i] / (R + 0.5);
-        ht[i] = (R + 0.5) * Math.sqrt(Math.max(0, 1 - t * t));
-      }
-    }
+    ht = heightField(mask, w, h, shape, o.w ?? 2);
   } else throw new PxError(`bump shape must be "bevel", "dome", "luma" or "hybrid", got '${shape}'`);
 
   const nm = img.normals();

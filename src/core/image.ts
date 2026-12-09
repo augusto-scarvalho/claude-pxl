@@ -393,14 +393,28 @@ export class Img {
   /**
    * 1px outline around opaque pixels; grows the canvas by 1 on every side. With `pick`, each
    * outline pixel takes pick(the sprite color it touches, where that is in this image) instead of `c` (selout).
+   * When `holes` is false, interior enclosed transparent holes are skipped (only exterior transparent pixels get outlined).
    */
-  outline(c: Color, diagonal = false, pick?: (touching: Color, x: number, y: number) => Color, skip?: Uint8Array): Img {
+  outline(c: Color, diagonal = false, pick?: (touching: Color, x: number, y: number) => Color, skip?: Uint8Array, holes = true): Img {
     const src = this.pad(1), o = src.copy();
     // `skip`: pixels the line isn't drawn around (they stay, but don't count as the shape's edge)
     const shape = skip ? this.without(skip).pad(1) : src;
+    let outside: Uint8Array | undefined;
+    if (!holes) {
+      outside = new Uint8Array(src.w * src.h);
+      const st: number[] = [0];
+      outside[0] = 1;
+      while (st.length) {
+        const q = st.pop()!, qx = q % src.w, qy = (q - qx) / src.w;
+        if (qx + 1 < src.w && !outside[q + 1] && src.data[q + 1] === TRANSPARENT) { outside[q + 1] = 1; st.push(q + 1); }
+        if (qx > 0 && !outside[q - 1] && src.data[q - 1] === TRANSPARENT) { outside[q - 1] = 1; st.push(q - 1); }
+        if (qy + 1 < src.h && !outside[q + src.w] && src.data[q + src.w] === TRANSPARENT) { outside[q + src.w] = 1; st.push(q + src.w); }
+        if (qy > 0 && !outside[q - src.w] && src.data[q - src.w] === TRANSPARENT) { outside[q - src.w] = 1; st.push(q - src.w); }
+      }
+    }
     for (let y = 0; y < src.h; y++)
       for (let x = 0; x < src.w; x++) {
-        if (src.get(x, y) !== TRANSPARENT) continue;
+        if (src.get(x, y) !== TRANSPARENT || (outside && !outside[y * src.w + x])) continue;
         const i = touching(shape, x, y, diagonal, (p) => p !== TRANSPARENT), X = x + NEAR8[i], Y = y + NEAR8[i + 1];
         if (i >= 0) o.set(x, y, pick ? pick(shape.get(X, Y), X - 1, Y - 1) : c);
       }

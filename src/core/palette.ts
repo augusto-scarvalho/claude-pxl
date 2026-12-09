@@ -265,6 +265,22 @@ export class Palette {
     return m;
   }
 
+  private rampIndex?: Map<Color, { ramp: Color[]; index: number }>;
+
+  /** Return the first palette ramp holding color `c` (as resolved Colors dark->light) and its index. */
+  rampOf(c: Color): { ramp: Color[]; index: number } | undefined {
+    if (!this.rampIndex) {
+      this.rampIndex = new Map();
+      for (const r of this.ramps) {
+        const cols = [...r].map((k) => this.keys.get(k)!);
+        cols.forEach((col, index) => {
+          if (!this.rampIndex!.has(col)) this.rampIndex!.set(col, { ramp: cols, index });
+        });
+      }
+    }
+    return this.rampIndex.get(c);
+  }
+
   /** Color -> key, preferring named aliases over index keys. */
   reverse(): Map<Color, string> {
     const r = new Map<Color, string>();

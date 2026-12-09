@@ -1967,7 +1967,7 @@ High-ROI ideas extracted from auditing 20 external 3D, pixel-art, motion, and ag
 - [x] **Wave 19 — Live Viewer Annotate Mode & `pxl serve <folder>`** *(inspired by `uilianks/pxl` & `franshjy/claude-pxl`)*:
   - **Viewer Annotate Mode (`src/node/feedback.ts`, `POST /api/feedback`)**: paint markup or palette-color strokes and drop numbered pixel pins `(x, y)` + notes right in `pxl serve`, writing `<out>/_feedback/<asset>.json` (enriched with 3D `part` and source `file:line` via `mapPixel`), `<asset>.annotated.png`, `<asset>.marks.png`, and `<asset>.current.png`.
   - **`pxl serve <folder>`**: serve a directory of `*.px.js` files with per-file error isolation, automatic skipping of files included by another file, prefix-grouped gallery playing all anims at once, and warm `--gpu` persistence.
-- [ ] **Wave 20 — 2D Craft & Line Ergonomics** *(inspired by `boticlawn/claude-pxl`, `Waysel07/claude-pxl`, `halilogia/claude-pxl`, `uilianks/pxl`)*:
+- [x] **Wave 20 — 2D Craft & Line Ergonomics** *(inspired by `boticlawn/claude-pxl`, `Waysel07/claude-pxl`, `halilogia/claude-pxl`, `uilianks/pxl`)*:
   - **`followInk()` + `outlineHoles: false` + inner material contours (`inner` / `innerSkip`)**: tinted/selective outline colors follow `swap`/`recolor` variants automatically; optional open/hole-skipping outlines for lattices.
   - **`form` volume shading (`form: true | { shape, from, hi, lo, bleed }`)**: cel-style ramp shading from 2D `heightField` running post-`mx`/`flip` with canvas-edge `bleed` support.
   - **`blob(pts, c)`** smooth closed organic shapes, **scoped coordinate `warp(map, fn)`** (nestable pixel-coordinate deformation for 2D squash/lean), and **`isobox(x, y, z, w, d, h, c)` + `iso()`** 2:1 isometric blocks with automatic ramp shading.

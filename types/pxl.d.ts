@@ -81,6 +81,15 @@ declare global {
     /** Pixels at least this exposed (open above and toward the light) take their ramp's lightest key. */
     glint?: number;
   }
+  interface PxFormOpts {
+    shape?: "dome" | "bevel";
+    from?: "tl" | "t" | "tr" | "l" | "r" | "bl" | "b" | "br" | [number, number];
+    hi?: number; lo?: number; depth?: number; bias?: number; soft?: number; w?: number; bleed?: boolean;
+    on?: string; where?: PxRegion;
+  }
+  interface PxIsoOpts {
+    size?: number; at?: [number, number]; top?: PxColor; left?: PxColor; right?: PxColor;
+  }
   interface PxWire extends PxPlace { hang?: string; every?: number; start?: number }
   interface PxText { scale?: number; gap?: number; lead?: number; align?: "l" | "c" | "r"; shadow?: PxColor; font?: string }
   /** cells(): from `at`, `gap` px apart, labels in `key` (3 px in); `head` titles 2 px in on row `y` (default 8 over), `side` ones at `x` (2) by each row's middle. */
@@ -91,7 +100,7 @@ declare global {
     w?: number; h?: number; /** Background fill color drawn before items. */ bg?: PxColor; base?: string; /** with an anim as `base`: that frame of it (from 0), a still (without it the sprite plays the anim) */ frame?: number; mx?: boolean | "c"; my?: boolean | "c";
     /** Recolor after drawing; with a `base` from another file its keys are read in the base's palette, the new colors in yours. */
     swap?: Record<string, PxColor>;
-    flip?: "x" | "y" | "xy"; rot?: 90 | 180 | 270; angle?: number; rotate?: "auto" | "rotsprite" | "shear" | "nearest"; outline?: PxColor; outline8?: PxColor; /** a line all round outside, each part in its own, one geometry every side: [ramps] dark to light, the first key the line away from the light, the second facing it, the rest the fill; an L's elbow takes the fill */ ink?: (string | string[])[]; crop?: boolean; layers?: boolean;
+    flip?: "x" | "y" | "xy"; rot?: 90 | 180 | 270; angle?: number; rotate?: "auto" | "rotsprite" | "shear" | "nearest"; outline?: PxColor; outline8?: PxColor; /** outline interior holes too (default true); false outlines exterior silhouette only (lattices/grates) */ outlineHoles?: boolean; /** a line all round outside, each part in its own, one geometry every side: [ramps] dark to light, the first key the line away from the light, the second facing it, the rest the fill; an L's elbow takes the fill */ ink?: (string | string[])[]; /** 1px inner material contours between distinct ramps (true, 0..1 strength, or color key/hex); follows swap/recolor */ inner?: boolean | number | PxColor; /** keys skipped by inner material contours */ innerSkip?: string; /** cel-style 2D form shading along ramps (runs post-mx/flip and before outline) */ form?: boolean | PxFormOpts; crop?: boolean; layers?: boolean;
     /**
      * inline: a 1px line over the sprite's own edge; { color, keep: "keys" } leaves edge pixels in
      * those keys alone (closes only the gaps of an outline already there). selout: the line takes
@@ -810,6 +819,8 @@ declare global {
     /** Frame data written via setData() on an asset or anim frame (defaults to current frame). */
     data(name: string, frame?: number): Record<string, unknown> | undefined;
     clip(where: PxRegion, fn: (c: PxCanvas) => void): void;
+    /** Run `fn` with every plotted pixel moved by `map(x, y) -> [x', y']` (nests, inner map first; clip tests the moved pixel). */
+    deform(map: (x: number, y: number) => [number, number], fn: (c: PxCanvas) => void): void;
     /** Draw on a plate of its own, lit there with relight's opts, then lay it down. */
     plate(fn: () => void, opts?: PxRelight): void;
     /** Draw `fn` on a sheet of its own and lay it down moved by (dx, dy), between pixels too (subpixel). */
@@ -835,6 +846,10 @@ declare global {
     arc(cx: number, cy: number, r: number, from: number, to: number, c: PxColor, opts?: { inner?: number; taper?: boolean }): void;
     ellipse(cx: number, cy: number, rx: number, ry: number, c: PxColor, ring?: boolean): void;
     poly(points: number[], c: PxColor): void;
+    /** Filled organic shape: smooth closed Catmull-Rom curve through [x0, y0, ...]; repeat a vertex for a sharp corner. */
+    blob(points: number[], c: PxColor): void;
+    /** 2:1 isometric block in tile units (x lower-right, y lower-left, z up), top color `c`, left/right auto-stepped darker along its ramp. */
+    isobox(x: number, y: number, z: number, w: number, d: number, h: number, c: PxColor, opts?: PxIsoOpts): void;
     curve(points: number[], c: PxColor, opts?: { width?: number; closed?: boolean }): void;
     fill(x: number, y: number, c: PxColor): void;
     dither(x: number, y: number, w: number, h: number, c1: PxColor, c2: PxColor, density?: number): void;
@@ -843,6 +858,8 @@ declare global {
     shade(where?: PxRegion, steps?: number, density?: number | ((x: number, y: number) => number)): void;
     light(where?: PxRegion, steps?: number, density?: number | ((x: number, y: number) => number)): void;
     relight(where?: PxRegion, opts?: PxRelight): void;
+    /** Cel-style 2D form shading along ramps over opaque pixels matching `on` / `where`. */
+    form(opts?: PxFormOpts): void;
     /** Gradient map: the region's colors, dark to light, take the ramp's keys in order (hue: only colors of that hue). */
     rampmap(ramp: string | string[], opts?: { where?: PxRegion; hue?: [number, number] }): void;
     /** Leaves in screen px over what is drawn: tufts of + = - steps along the ramp, from the tone already there, in rows `step` px apart, `vary` 0..1 their gaps and sizes. */
@@ -1252,6 +1269,14 @@ declare global {
   function arc(cx: number, cy: number, r: number, from: number, to: number, c: PxColor, opts?: { inner?: number; taper?: boolean }): PxOp;
   function ellipse(cx: number, cy: number, rx: number, ry: number, c: PxColor, ring?: boolean): PxOp;
   function poly(points: number[], c: PxColor): PxOp;
+  /** Filled organic shape: smooth closed Catmull-Rom curve through [x0, y0, ...]; repeat a vertex for a sharp corner. */
+  function blob(points: number[], c: PxColor): PxOp;
+  /** 2:1 isometric block in tile units (x lower-right, y lower-left, z up); left/right faces auto-step darker along `c`'s ramp. */
+  function isobox(x: number, y: number, z: number, w: number, d: number, h: number, c: PxColor, opts?: PxIsoOpts): PxOp;
+  /** Screen position [sx, sy] of a 2:1 isometric tile point (x, y, z), matching isobox(). */
+  function iso(x: number, y: number, z?: number, size?: number, at?: [number, number]): [number, number];
+  /** Run items with every plotted pixel moved by `map(x, y) -> [x', y']` (nests, inner map first). */
+  function deform(map: (x: number, y: number) => [number, number], ...items: PxItem[]): PxOp;
   /** A smooth curve through the points (Catmull-Rom), pixel-perfect at width 1; closed loops it. */
   function curve(points: number[], c: PxColor, opts?: { width?: number; closed?: boolean }): PxOp;
   function fill(x: number, y: number, c: PxColor): PxOp;
@@ -1262,6 +1287,8 @@ declare global {
   function light(where?: PxRegion, steps?: number, density?: number | ((x: number, y: number) => number)): PxOp;
   /** Volume for flat art: edges facing the light step lighter along their ramp, edges facing away darker. */
   function relight(where?: PxRegion, opts?: PxRelight): PxOp;
+  /** Cel-style 2D form shading along ramps over opaque pixels matching `on` / `where`. */
+  function form(opts?: PxFormOpts): PxOp;
   /** Gradient map onto a ramp: colors sorted dark to light take its keys in order, so imported tones never merge (hue: [from, to] picks colors). */
   function rampmap(ramp: string | string[], opts?: { where?: PxRegion; hue?: [number, number] }): PxOp;
   /** foliage()'s options: hand-drawn tufts (grids of + up, = as is, - down, . nothing), [across, down] px apart, how far gaps and sizes vary (0..1), a seed, a region. */

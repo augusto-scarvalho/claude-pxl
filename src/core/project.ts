@@ -11,6 +11,7 @@ import { BLOCK_MATS, type Body, type Joints, type Pose, blocksOf, bodyOf, byHead
 import { type GpuBatchItem, SURFACE_OPTS, type SurfaceOpts, VOXEL_OPTS, collectSurfaceRays, preMarchBatch, projection, spread, surfaceSize } from "./surface.ts";
 import { Mesh3, Voxels, surfaceNets, voxelize } from "./grids.ts";
 import { parsePlySplats } from "./files3d.ts";
+import { FORM_OPTS } from "./form.ts";
 import { VOLUME_OPTS } from "./volume.ts";
 import { SPLAT_OPTS, Splats, makeSplats } from "./splats.ts";
 import { scatter } from "./scatter.ts";
@@ -56,6 +57,8 @@ export const SIGNATURES: Record<string, string> = {
   ring: "cx:n cy:n r:n c:c",
   arc: "cx:n cy:n r:n from:n to:n c:c ?opts:o",
   poly: "points:a c:c",
+  blob: "points:a c:c",
+  isobox: "x:n y:n z:n w:n d:n h:n c:c ?opts:o",
   curve: "points:a c:c ?opts:o",
   fill: "x:n y:n c:c",
   dither: "x:n y:n w:n h:n c1:c c2:c ?density:n",
@@ -65,6 +68,7 @@ export const SIGNATURES: Record<string, string> = {
   shade: "?where:r steps:n density:D",
   light: "?where:r steps:n density:D",
   relight: "?where:r opts:o",
+  form: "?opts:o",
   warp: "fn:f ?where:r",
   effect: "name:s ?opts:o",
   plane: "view:o fn:G ?where:r",
@@ -105,6 +109,7 @@ export const SIGNATURES: Record<string, string> = {
   bubble: "x:n y:n title:t lines:L opts:o",
   cells: "rows:R ?opts:o",
   clip: "where:r ...items:I",
+  deform: "map:f ...items:I",
   lamp: "x:n y:n ?opts:o",
   bump: "?shape:s opts:o",
   normals: "x:n y:n str:s",
@@ -137,6 +142,8 @@ export const OP_OPTS: Record<string, string[]> = {
   curve: ["width", "closed"],
   arc: ["inner", "taper"],
   relight: ["light", "reach", "strength", "ramps", "glint"],
+  form: FORM_OPTS,
+  isobox: ["size", "at", "top", "left", "right"],
   rampmap: ["where", "hue"],
   foliage: ["tufts", "step", "vary", "seed", "where"],
   bump: ["w", "depth", "on", "where", "shapeRadius", "shapeStrength", "shapeSoftness", "detailStrength", "detailScale"],
@@ -167,9 +174,9 @@ export const OP_OPTS: Record<string, string[]> = {
 };
 
 export const ASSET_OPTS: Record<AssetKind, string[]> = {
-  sprite: ["w", "h", "bg", "base", "frame", "mx", "my", "swap", "flip", "rot", "angle", "rotate", "outline", "outline8", "ink", "inline", "selout", "caps", "floor", "aa", "crop", "layers", "pivot", "sockets", "wrap", "slice", "png", "frozen", "normals", "area", "key", "palettize", "shrink", "facing", "height", "twin", "register", "genre", "category"],
-  scene: ["w", "h", "bg", "mx", "my", "swap", "flip", "rot", "angle", "rotate", "outline", "outline8", "inline", "selout", "floor", "crop", "layers", "pivot", "wrap", "world", "frames", "fps", "loop", "check", "expect", "pixel", "sizes", "camera"],
-  anim: ["w", "h", "bg", "base", "mx", "my", "swap", "flip", "rot", "angle", "rotate", "outline", "outline8", "ink", "inline", "selout", "caps", "floor", "aa", "crop", "layers", "pivot", "sockets", "wrap", "slice", "png", "normals", "area", "key", "palettize", "shrink", "fps", "frames", "ms", "loop", "dir", "facing", "height", "twin", "register", "world", "check", "genre", "category", "camera"],
+  sprite: ["w", "h", "bg", "base", "frame", "mx", "my", "swap", "flip", "rot", "angle", "rotate", "outline", "outline8", "outlineHoles", "ink", "inline", "selout", "caps", "floor", "inner", "innerSkip", "form", "aa", "crop", "layers", "pivot", "sockets", "wrap", "slice", "png", "frozen", "normals", "area", "key", "palettize", "shrink", "facing", "height", "twin", "register", "genre", "category"],
+  scene: ["w", "h", "bg", "mx", "my", "swap", "flip", "rot", "angle", "rotate", "outline", "outline8", "outlineHoles", "inline", "selout", "floor", "inner", "innerSkip", "form", "crop", "layers", "pivot", "wrap", "world", "frames", "fps", "loop", "check", "expect", "pixel", "sizes", "camera"],
+  anim: ["w", "h", "bg", "base", "mx", "my", "swap", "flip", "rot", "angle", "rotate", "outline", "outline8", "outlineHoles", "ink", "inline", "selout", "caps", "floor", "inner", "innerSkip", "form", "aa", "crop", "layers", "pivot", "sockets", "wrap", "slice", "png", "normals", "area", "key", "palettize", "shrink", "fps", "frames", "ms", "loop", "dir", "facing", "height", "twin", "register", "world", "check", "genre", "category", "camera"],
 };
 const FRAME_OPTS = ["ms", "hold"];
 /** Longest loop a combined timeline may have (ms); longer ones are cut. */
@@ -2188,7 +2195,14 @@ export class Project implements BuildCtx {
       define("sprite", `${name}_turnaround`, [{ w: 2 * W + 4, h: H }, (c: Canvas) => { c.put(c.asset(name), 0, 0); c.put(c.asset(tn), W + 4, 0); }]);
     };
 
-    for (const name of [...OPS, "clip", "lighting", "glow", "post"]) {
+    /** Screen position [sx, sy] of a 2:1 isometric tile coordinate (x, y, z), matching isobox(). */
+    env.iso = (x: unknown, y: unknown, z: unknown = 0, size: unknown = 16, at: unknown = [0, 0]): [number, number] => {
+      if (typeof x !== "number" || typeof y !== "number" || typeof z !== "number" || typeof size !== "number" || !(size > 0) || !Array.isArray(at) || at.length !== 2 || !at.every(Number.isFinite))
+        throw new PxError(`iso(x, y, z = 0, size = 16, at = [0, 0]): invalid arguments`, this.callerLoc());
+      return [at[0] + ((x - y) * size) / 2, at[1] + ((x + y) * size) / 4 - (z * size) / 2];
+    };
+
+    for (const name of [...OPS, "clip", "deform", "lighting", "glow", "post"]) {
       env[name] = (...args: unknown[]): Op => {
         const loc = this.callerLoc();
         // stamp(name, { beside: [...] }): placed by its relation alone, at no offset
@@ -2199,6 +2213,7 @@ export class Project implements BuildCtx {
           if (OP_OPTS[name] && isPlainObject(o)) checkKeys(name, o, OP_OPTS[name]);
         } catch (e) { throw wrap(e).within(name, loc); }
         if (name === "clip") checkItems("clip", args.slice(1), loc);
+        if (name === "deform") checkItems("deform", args.slice(1), loc);
         // post's lut names a .cube file next to the art file: read once, here
         if (name === "post" && isPlainObject(args[0]) && args[0].lut !== undefined) {
           try { args = [{ ...args[0], lut: this.cube(args[0].lut) }]; } catch (e) { throw wrap(e).within(name, loc); }

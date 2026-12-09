@@ -113,6 +113,14 @@ export interface AssetOpts {
   caps?: boolean | number;
   /** With selout or caps: keys a step never lands on ("k", the ink every ramp starts at): each ramp stops a key above it. */
   floor?: string;
+  /** Outline interior holes too (default true); set false for lattices/grates so only exterior edges get outlined. */
+  outlineHoles?: boolean;
+  /** Inner 1px material contours between distinct ramps (true, 0..1 strength, or color key/hex); follows swap/recolor. */
+  inner?: boolean | number | string;
+  /** Keys skipped by inner material contours. */
+  innerSkip?: string;
+  /** Cel-style 2D form shading along ramps, running post-mx/flip and before outline. */
+  form?: boolean | FormOpts;
   /** Anti-alias the inner edges: on each step of 2 px and more, a strip half its length in the key between. */
   aa?: boolean;
   crop?: boolean;
@@ -612,6 +620,28 @@ export interface FontDef {
   mono?: boolean;
   loc?: string;
   ns?: string;
+}
+
+export interface FormOpts {
+  shape?: "dome" | "bevel";
+  from?: "tl" | "t" | "tr" | "l" | "r" | "bl" | "b" | "br" | [number, number];
+  hi?: number;
+  lo?: number;
+  depth?: number;
+  bias?: number;
+  soft?: number;
+  w?: number;
+  bleed?: boolean;
+  on?: string;
+  where?: Region;
+}
+
+export interface IsoOpts {
+  size?: number;
+  at?: [number, number];
+  top?: string;
+  left?: string;
+  right?: string;
 }
 
 export type { Region };

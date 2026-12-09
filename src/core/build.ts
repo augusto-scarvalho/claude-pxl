@@ -10,6 +10,8 @@ import { applyLighting } from "./light.ts";
 import { rotate } from "./rotate.ts";
 import { normalImage } from "./normals.ts";
 import { type PostOpts, applyPost, postAt } from "./post.ts";
+import { applyForm } from "./form.ts";
+import { followInk, innerLines } from "./inked.ts";
 import { type AssetDef, type FrameOpts, type GlowOpts, type Item, type Layer, type LayerOpts, type LightingOpts, type Op, type PlaceOpts, type RelightOpts, type TileLayer, type Timeline, isLayer, isOp } from "./model.ts";
 import type { Palette } from "./palette.ts";
 import { Trace } from "./trace.ts";
@@ -293,7 +295,7 @@ export function buildAsset(ctx: BuildCtx, def: AssetDef, seed: number, trace?: T
   // scene-level norm/emit/parts buffers — and stamp-only declarative scenes never need their scene canvas filled/blitted
   // (all checks read placements, lamps, layers and rules, not the composited scene pixels).
   const onlyStamps = def.kind === "scene" && !opts.mx && !opts.my && !opts.swap && !opts.flip && !opts.rot && !opts.angle
-    && !opts.outline && !opts.outline8 && !opts.inline && !opts.ink && !opts.crop && !opts.register && !opts.palettize
+    && !opts.outline && !opts.outline8 && !opts.inline && !opts.ink && !opts.form && !opts.inner && !opts.crop && !opts.register && !opts.palettize
     && def.items.some((v) => isOp(v) && v.name === "stamp")
     && def.items.every((v) => isOp(v) && (v.name === "stamp" || v.name === "text" || v.name === "rect" || v.name === "box" || v.name === "hline" || v.name === "vline" || v.name === "line" || v.name === "px" || v.name === "lamp" || v.name === "lighting" || v.name === "glow" || v.name === "post"));
   const skipMeta = def.kind === "scene" && !drawsWithFunctions(def.items) && !ctx.where && !!ctx.checksOnly;
@@ -659,6 +661,10 @@ function runItems(
           const [region, ...inner] = item.args as [Region, ...Item[]];
           if (typeof region === "function" && ctx.runArt) ctx.runArt(() => c.clip(region, () => runItems(ctx, inner, c, item.loc)));
           else c.clip(region, () => runItems(ctx, inner, c, item.loc));
+        } else if (item.name === "deform") {
+          const [map, ...inner] = item.args as [(x: number, y: number) => [number, number], ...Item[]];
+          if (ctx.runArt) ctx.runArt(() => c.deform(map, () => runItems(ctx, inner, c, item.loc, undefined, undefined, inFrame)));
+          else c.deform(map, () => runItems(ctx, inner, c, item.loc, undefined, undefined, inFrame));
         } else if (item.name === "plate") {
           const o = (isFrameOpts(item.args[0]) ? item.args[0] : {}) as RelightOpts;
           const inner = (isFrameOpts(item.args[0]) ? item.args.slice(1) : item.args) as Item[];
@@ -762,6 +768,7 @@ function finish(img: Img, def: AssetDef, pal: Palette, trace?: Trace, loose?: Ui
           by.set(a, k);
         }
       }
+      followInk(m);
       return img.remap(m);
     });
   }
@@ -770,8 +777,33 @@ function finish(img: Img, def: AssetDef, pal: Palette, trace?: Trace, loose?: Ui
   // Any angle, before the outline so the line is drawn fresh around the turned shape.
   if (o.angle) step(`angle ${o.angle}${o.rotate ? ` (${o.rotate})` : ""}`, () => rotate(img, o.angle!, o.rotate), (k) => rotate(k, o.angle!, o.rotate));
   else if (o.rotate) throw new PxError("rotate picks how `angle` turns the sprite: add angle: degrees");
+  if (o.form !== undefined && o.form !== false) {
+    const fopts = o.form === true ? {} : o.form;
+    if (typeof fopts !== "object" || fopts === null || Array.isArray(fopts))
+      throw new PxError(`form must be true or { shape, from, hi, lo, depth, bias, soft, w, bleed }, got ${fmtArgs([o.form])}`);
+    step("form", () => {
+      const m = new Uint8Array(img.w * img.h);
+      for (let i = 0; i < img.data.length; i++) if (img.data[i] !== TRANSPARENT) m[i] = 1;
+      applyForm(img, m, pal, fopts);
+    });
+  }
   if (o.aa !== undefined && typeof o.aa !== "boolean") throw new PxError(`aa is true or false, got ${fmtArgs([o.aa])}`);
   if (o.aa) step("aa", () => antialias(img, pal));
+  if (o.inner !== undefined && o.inner !== false) {
+    if (typeof o.inner !== "boolean" && typeof o.inner !== "number" && typeof o.inner !== "string")
+      throw new PxError(`inner must be true, a 0..1 strength, or a color key/"#hex", got ${fmtArgs([o.inner])}`);
+    if (o.innerSkip !== undefined && typeof o.innerSkip !== "string")
+      throw new PxError(`innerSkip must be a string of palette keys, got ${fmtArgs([o.innerSkip])}`);
+    const inlineSpec = typeof o.inline === "string" ? o.inline : o.inline?.color;
+    const inkSpec = typeof o.inner === "string" ? o.inner : (o.outline ?? o.outline8 ?? inlineSpec ?? (pal.keys.has("k") ? "k" : "#14101c"));
+    const inkColor = solid(pal, inkSpec);
+    const strength = typeof o.inner === "number" ? o.inner : 0.65;
+    const innerSkip = o.innerSkip ? new Set([...o.innerSkip].map((k) => solid(pal, k))) : undefined;
+    step(`inner${typeof o.inner === "string" ? ` ${o.inner}` : ""}`, () => innerLines(img, pal, inkColor, strength, innerSkip));
+  }
+  if (o.outlineHoles !== undefined && typeof o.outlineHoles !== "boolean")
+    throw new PxError(`outlineHoles must be true or false, got ${fmtArgs([o.outlineHoles])}`);
+  const holes = o.outlineHoles !== false;
   // selout: the line takes the color it touches, `selout` steps darker along the ramps (colors
   // without a ramp keep the line color).
   // floor: keys the steps never land on (ramps that all start at the ink stop a key above it)
@@ -800,9 +832,9 @@ function finish(img: Img, def: AssetDef, pal: Palette, trace?: Trace, loose?: Ui
     }));
     step(`inline ${spec.color}${keep ? ` keep ${spec.keep}` : ""}${sel ? " (selout)" : ""}`, () => { const c = solid(pal, spec.color); return img.inline(c, false, as(c), keep, skip()); });
   }
-  if (o.outline) step(`outline ${o.outline}${sel ? " (selout)" : ""}`, () => { const c = solid(pal, o.outline!); return img.outline(c, false, as(c), skip()); }, (k) => k.pad(1));
-  if (o.outline8) step(`outline8 ${o.outline8}${sel ? " (selout)" : ""}`, () => { const c = solid(pal, o.outline8!); return img.outline(c, true, as(c), skip()); }, (k) => k.pad(1));
-  if (o.ink !== undefined) step("ink", () => inkLine(img, pal, o.ink), (k) => k.pad(1));
+  if (o.outline) step(`outline ${o.outline}${sel ? " (selout)" : ""}`, () => { const c = solid(pal, o.outline!); return img.outline(c, false, as(c), skip(), holes); }, (k) => k.pad(1));
+  if (o.outline8) step(`outline8 ${o.outline8}${sel ? " (selout)" : ""}`, () => { const c = solid(pal, o.outline8!); return img.outline(c, true, as(c), skip(), holes); }, (k) => k.pad(1));
+  if (o.ink !== undefined) step("ink", () => inkLine(img, pal, o.ink, holes), (k) => k.pad(1));
   // caps (So You Want To Be A Pixel Artist's fighters): where a run of the line along the edge ends and
   // steps on diagonally, its end pixel goes `caps` steps darker along its ramp, so a light selective
   // outline holds on any ground; with no outline, the sprite's own edge (Capcom vs SNK's look)
@@ -829,7 +861,7 @@ function finish(img: Img, def: AssetDef, pal: Palette, trace?: Trace, loose?: Ui
  * ramp holding the color it touches (its first key; its second where it faces the light, the upper left: what it
  * lines lies below it or to its right): the same geometry all round, so a symmetric shape stays symmetric.
  */
-function inkLine(img: Img, pal: Palette, spec: unknown): Img {
+function inkLine(img: Img, pal: Palette, spec: unknown, holes = true): Img {
   const say = `ink is [ramps], each dark to light, keys or "#hex" ("qwoOP" or ["#6e2420", ...]): its first two its line (away from the light, facing it), the rest its fill`;
   if (!Array.isArray(spec) || !spec.length || !spec.every((r) => typeof r === "string" || (Array.isArray(r) && r.every((k) => typeof k === "string")))) throw new PxError(`${say}, got ${fmtArgs([spec])}`);
   const of = new Map<Color, Color[]>();
@@ -839,8 +871,21 @@ function inkLine(img: Img, pal: Palette, spec: unknown): Img {
     for (const c of ks.slice(2)) if (!of.has(c)) of.set(c, ks);
   }
   const src = img.pad(1), out = src.copy(), none = new Set<string>();
+  let outside: Uint8Array | undefined;
+  if (!holes) {
+    outside = new Uint8Array(src.w * src.h);
+    const st: number[] = [0];
+    outside[0] = 1;
+    while (st.length) {
+      const q = st.pop()!, qx = q % src.w, qy = (q - qx) / src.w;
+      if (qx + 1 < src.w && !outside[q + 1] && src.data[q + 1] === TRANSPARENT) { outside[q + 1] = 1; st.push(q + 1); }
+      if (qx > 0 && !outside[q - 1] && src.data[q - 1] === TRANSPARENT) { outside[q - 1] = 1; st.push(q - 1); }
+      if (qy + 1 < src.h && !outside[q + src.w] && src.data[q + src.w] === TRANSPARENT) { outside[q + src.w] = 1; st.push(q + src.w); }
+      if (qy > 0 && !outside[q - src.w] && src.data[q - src.w] === TRANSPARENT) { outside[q - src.w] = 1; st.push(q - src.w); }
+    }
+  }
   for (let y = 0; y < src.h; y++) for (let x = 0; x < src.w; x++) {
-    if (src.get(x, y) !== TRANSPARENT) continue;
+    if (src.get(x, y) !== TRANSPARENT || (outside && !outside[y * src.w + x])) continue;
     let ramp: Color[] | undefined, lit = 0;
     for (const [dx, dy] of [[0, 1], [0, -1], [-1, 0], [1, 0]]) {
       const c = src.get(x + dx, y + dy);
