@@ -14,7 +14,7 @@ import { parsePlySplats } from "./files3d.ts";
 import { VOLUME_OPTS } from "./volume.ts";
 import { SPLAT_OPTS, Splats, makeSplats } from "./splats.ts";
 import { scatter } from "./scatter.ts";
-import { DECAL_OPTS } from "./decal.ts";
+import { DECAL_OPTS, hasHeadingViews } from "./decal.ts";
 import { BUILDERS, type Built, PX, atPpm, defineBuilder, remakeable } from "./builders.ts";
 import { DRAW3D_OPTS, type Rule, World, runExpects } from "./world3d.ts";
 import { checkExpect } from "./expect.ts";
@@ -194,7 +194,7 @@ function buildBytes(b: BuildOut): number {
   };
   return px(b.img) + px(b.guide) + px(b.under) + b.layers.reduce((s, l) => s + px(l.img), 0) + (b.refs ?? []).reduce((s, r) => s + px(r.img), 0) + b.placements.reduce((s, p) => s + 64 + px(p.img), 0);
 }
-export const LAYER_OPTS = ["x", "y", "sort", "hidden", "shade", "light", "of", "cast", "except", "density", "blend", "opacity", "palettize", "solid", "wall", "unlit", "ref", "outline", "selout", "floor", "parallax", "swap", "mix"];
+export const LAYER_OPTS = ["x", "y", "sort", "hidden", "shade", "light", "of", "cast", "shadow", "blob", "except", "density", "blend", "opacity", "palettize", "solid", "wall", "unlit", "ref", "outline", "selout", "floor", "parallax", "swap", "mix"];
 const SHEET_OPTS = ["cols", "pad", "extrude", "rows", "slots", "cell", "pivot", "format", "scale", "meta", "names", "sockets", "normalSuffix", "emitSuffix"];
 /** The checks a genre() can ask pxl check for (check.ts runs them on the assets naming it). */
 export const GENRE_CHECKS = ["ground", "height", "footprint"];
@@ -1049,7 +1049,7 @@ export class Project implements BuildCtx {
         // comes from the picture's middle (above, in front, behind): what a flip keeps
         const L = o.light ?? this.look3d?.light, y0 = persp ? (view as View).yaw ?? 0 : (view as { yaw?: number })?.yaw ?? (kind === "iso" ? 45 : 0);
         const level = Array.isArray(L) && Math.abs(L[0] * Math.cos((y0 * Math.PI) / 180) - L[1] * Math.sin((y0 * Math.PI) / 180)) < 0.05 * Math.hypot(...(L as number[]));
-        const sym = mirror === true || (mirror === "auto" && !o.draw && level && !Object.keys(b.details ?? {}).length && Object.values(b.decals ?? {}).every((d) => Math.abs(d.point[0]) < 0.01) && sockEntries.every(([, q]) => Math.abs(q[0]) < 0.01) && mirrorSymmetric(field, clocks));
+        const sym = mirror === true || (mirror === "auto" && !o.draw && level && !Object.keys(b.details ?? {}).length && Object.values(b.decals ?? {}).every((d) => Math.abs(d.point[0]) < 0.01 && !hasHeadingViews(d.views) && !d.snap) && sockEntries.every(([, q]) => Math.abs(q[0]) < 0.01) && mirrorSymmetric(field, clocks));
         const kindA = frames ? "anim" : "sprite", names = H.map((h) => `${name}_${h.name}`);
         // its height over the ground it stands on (its origin's), for pxl check and describe
         const top = topOf(field) + at0[2], height = Number.isFinite(top) && top > 0 ? { height: Math.round(top * 100) / 100 } : {};
@@ -1616,7 +1616,7 @@ export class Project implements BuildCtx {
               const set = scatter(S.field, { light, ...S.o } as never), own = Object.fromEntries(set.mats.filter((m) => m && !(m in (mats as object))).map((m) => [m, m]));
               c.splats(set, { view, ppm: 1, at, mats: { ...(mats as object), ...own } as never, light: (S.o.light as number[] | undefined) ?? light, part: S.part });
             }
-            for (const D of P.decals) c.decal(D.asset, { on: D.on ?? P.field, point: D.point, ...(D.views ? { views: D.views } : {}), ...(D.up ? { up: D.up } : {}), ...(D.lit !== undefined ? { lit: D.lit } : {}), ...(D.depth !== undefined ? { depth: D.depth } : {}), ...(o.surface?.clean !== false ? { clean: true } : {}), view, ppm: 1, at, light, part: D.part });
+            for (const D of P.decals) c.decal(D.asset, { on: D.on ?? P.field, point: D.point, ...(D.views ? { views: D.views } : {}), ...(D.up ? { up: D.up } : {}), ...(D.lit !== undefined ? { lit: D.lit } : {}), ...(D.glow !== undefined ? { glow: D.glow } : {}), ...(D.depth !== undefined ? { depth: D.depth } : {}), ...(D.mode !== undefined ? { mode: D.mode } : {}), ...(D.size !== undefined ? { size: D.size } : {}), ...(D.snap !== undefined ? { snap: D.snap } : {}), ...(o.surface?.clean !== false ? { clean: true } : {}), view, ppm: 1, at, light, part: D.part });
             if (o.ink !== undefined) ring(c);
             const head = typeof o.head === "function" ? (o.head as (p: Pose, j: Joints) => unknown)(p, j) : o.head;
             if (head !== undefined) {

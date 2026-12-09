@@ -3,7 +3,7 @@
 import { Canvas, FACING, type Placed, type Placement, type Resolver, betweenKey, frameStart } from "./canvas.ts";
 import { type Color, MIXES, TRANSPARENT, oklab, pack, toHex } from "./color.ts";
 import { PxError, wrap } from "./errors.ts";
-import { Img, type Lamp, mapPoints, moveBoxes } from "./image.ts";
+import { Img, type Lamp, mapPoints, moveBoxes, parseBlob } from "./image.ts";
 import { reduceEdges } from "./vision.ts";
 import { applyGlow } from "./glow.ts";
 import { applyLighting } from "./light.ts";
@@ -196,10 +196,21 @@ export function gcd(a: number, b: number): number {
  */
 function castsOf(def: AssetDef, l: Layer): Item[] {
   if (l.opts.shade === undefined || l.opts.shade === false) throw new PxError(`layer '${l.name}': of draws shadows, on a shade layer ({ shade: true or n })`, l.loc);
+  if (l.opts.shadow !== undefined && l.opts.shadow !== "ellipse")
+    throw new PxError(`layer '${l.name}': shadow must be "ellipse" (elliptical ground drop shadow on an of shade layer), got ${fmtArgs([l.opts.shadow])}`, l.loc);
+  if (l.opts.shadow === "ellipse" && l.opts.cast !== undefined)
+    throw new PxError(`layer '${l.name}': use cast (projected silhouette) or shadow: "ellipse" (elliptical ground blob), not both`, l.loc);
+  const layerBlob = l.opts.blob !== undefined ? parseBlob(l.opts.blob, `layer '${l.name}': blob`, l.loc) : undefined;
+  const defaultEllipse = l.opts.shadow === "ellipse" || (layerBlob !== undefined && l.opts.cast === undefined);
   // a copy's options as its shadow's, or none
   const shadowOf = (name: unknown, opts: unknown): PlaceOpts | undefined => {
     const { shadow, ...o } = (opts ?? {}) as { shadow?: unknown };
     if (shadow === false || l.opts.except?.includes(name as string)) return undefined;
+    if (shadow === "ellipse" || (shadow && typeof shadow === "object" && !Array.isArray(shadow) && !("from" in shadow))) {
+      const over = shadow === "ellipse" ? {} : parseBlob(shadow, `shadow of '${name}'`, l.loc);
+      return { ...o, cast: { ...(layerBlob ?? {}), ...over }, silhouette: "#000000" } as PlaceOpts;
+    }
+    if (shadow === undefined && defaultEllipse) return { ...o, cast: { ...(layerBlob ?? {}) }, silhouette: "#000000" } as PlaceOpts;
     const k = shadow ?? l.opts.cast;
     return { ...o, cast: k === "sun" ? sunCast(def, l) : k, silhouette: "#000000" } as PlaceOpts;
   };
@@ -215,7 +226,7 @@ function castsOf(def: AssetDef, l: Layer): Item[] {
         v(s);
       }];
       if (!isOp(v) || (v.name !== "stamp" && v.name !== "tile")) return [];
-      const at = v.name === "stamp" ? 3 : 5, args = [...v.args], k = shadowOf(args[0], args[at]);
+      const args = [...v.args], at = v.name === "stamp" ? (typeof args[1] === "object" && args[1] !== null ? 1 : 3) : 5, k = shadowOf(args[0], args[at]);
       if (!k) return v.name === "stamp" ? [(c: Canvas) => unseen(c, ...(args as Parameters<Canvas["stamp"]>))] : [];
       while (args.length < at) args.push(v.name === "stamp" ? 0 : 1);
       args[at] = k;
@@ -481,6 +492,8 @@ export function buildAsset(ctx: BuildCtx, def: AssetDef, seed: number, trace?: T
     hook(lc, steps ? ` in ${steps} layer '${l.name}'` : "");
     cur = { img: limg, opts: l.opts };
     try {
+      if (l.opts.of === undefined && (l.opts.shadow !== undefined || l.opts.blob !== undefined))
+        throw new PxError(`layer '${l.name}': shadow and blob draw shadows of another layer: add of: "layer" on a shade layer`, l.loc);
       runItems(ctx, l.opts.of === undefined ? l.items : [...l.items, ...castsOf(def, l)], lc, l.loc);
       lc.flush();
       if (wide) for (let r = 0; r < base.h; r++) limg.blit(wide.sub(lc.rowShift!(r), r, base.w, 1), 0, r);

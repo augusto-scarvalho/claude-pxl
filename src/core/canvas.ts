@@ -1,5 +1,5 @@
 import { type Color, LIN, TRANSPARENT, oklab, toHex } from "./color.ts";
-import { Img } from "./image.ts";
+import { Img, parseBlob } from "./image.ts";
 import type { Palette, Resolved } from "./palette.ts";
 import { PxError } from "./errors.ts";
 import { glyph, lineWidth } from "./font.ts";
@@ -1565,11 +1565,15 @@ export class Canvas {
     }
     if (opts.cast !== undefined) {
       const k = opts.cast;
-      if (!Array.isArray(k) || k.length !== 2 || !k.every(Number.isFinite))
-        throw new PxError(`cast must be [kx, ky], how far a pixel 1px up lands from its base (e.g. [0.6, 0.2]), or on a stamp { from: [x, y] or [x, y, h], len? } (away from a light), got ${JSON.stringify(k)}`);
-      if (opts.castBase !== undefined && opts.castBase !== "pivot" && opts.castBase !== "column")
-        throw new PxError(`castBase must be "pivot" (the pivot's row) or "column" (each column's lowest pixel), got ${JSON.stringify(opts.castBase)}`);
-      src = src.cast(k[0], k[1], opts.castBase);
+      if (k === "ellipse" || (k && typeof k === "object" && !Array.isArray(k) && !("from" in k))) {
+        src = src.blob(k === "ellipse" ? {} : parseBlob(k, "cast"));
+      } else {
+        if (!Array.isArray(k) || k.length !== 2 || !k.every(Number.isFinite))
+          throw new PxError(`cast must be [kx, ky], how far a pixel 1px up lands from its base (e.g. [0.6, 0.2]), "ellipse" / { wide?, deep?, right?, down? }, or on a stamp { from: [x, y] or [x, y, h], len? } (away from a light), got ${JSON.stringify(k)}`);
+        if (opts.castBase !== undefined && opts.castBase !== "pivot" && opts.castBase !== "column")
+          throw new PxError(`castBase must be "pivot" (the pivot's row) or "column" (each column's lowest pixel), got ${JSON.stringify(opts.castBase)}`);
+        src = src.cast(k[0], k[1], opts.castBase);
+      }
     }
     if (opts.fx !== undefined) {
       // effects on this copy alone, on this canvas's clock and the copy's seed: a dissolve driven by the scene
@@ -1679,7 +1683,7 @@ export class Canvas {
     if (opts?.at !== undefined) [x, y] = this.socketAt(opts.at, x, y);
     let rel: Rel | undefined;
     if (opts && RELATIONS.some((k) => opts![k] !== undefined)) ({ x, y, rel } = this.related(name, opts, x, y));
-    if (opts?.cast && typeof opts.cast === "object" && !Array.isArray(opts.cast)) opts = { ...opts, cast: castAt(opts.cast, x, y) };
+    if (opts?.cast && typeof opts.cast === "object" && !Array.isArray(opts.cast) && "from" in opts.cast) opts = { ...opts, cast: castAt(opts.cast, x, y) };
     const src = this.asset(name, opts, x, y, true), [px, py] = src.pivot ?? [0, 0], X = x, Y = y, o = opts;
     // (what a relation reads of it: where it stands now, and its drawing at its own frame 0, a shadow's
     // copy as the thing it's of: what walks by carries its followers, flames that flicker shake none)
@@ -1907,10 +1911,15 @@ export class Canvas {
 
   tile(name: string, x: number, y: number, cols = 1, rows = 1, opts?: PlaceOpts): void {
     const step = this.res.image(this.res.candidates(name)[0], 0, 0, false);
+    const isBlob = opts?.cast === "ellipse" || (!!opts?.cast && typeof opts.cast === "object" && !Array.isArray(opts.cast) && !("from" in opts.cast));
     for (let r = 0; r < rows; r++)
       for (let c = 0; c < cols; c++) {
         const tx = x + c * step.w, ty = y + r * step.h;
-        this.put(this.asset(name, opts, tx, ty, true), tx, ty);
+        const img = this.asset(name, opts, tx, ty, true);
+        if (isBlob && img.pivot) {
+          const [px, py] = step.pivot ?? [0, 0];
+          this.put(img, tx + Math.floor(px) - Math.floor(img.pivot[0]), ty + Math.floor(py) - Math.floor(img.pivot[1]));
+        } else this.put(img, tx, ty);
       }
   }
 

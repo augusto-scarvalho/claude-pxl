@@ -6,6 +6,7 @@
 // rig3d() makes the moves in every direction asked; its flat-blocks mode (the head yellow with a red
 // face, the body orange, the right limbs light and the left dark) is how a new move is judged before
 // it is painted. gait() gives a walk's numbers by the view, views() places hand-drawn heads.
+import type { DecalViews } from "./decal.ts";
 import { PxError } from "./errors.ts";
 import { HOW, INTACT, PURE, Sdf, bare, exact, fieldOf, onceEach, sdf, type V3 } from "./sdf.ts";
 import { figure } from "./rig.ts";
@@ -144,13 +145,13 @@ export interface Joints {
   /** smoothly (or sharply) melt multiple pieces/fields into one field, optionally naming a sub-part */
   union(pieces: (Piece | Sdf)[], opts?: { smooth?: number; part?: string }): Sdf;
   /** a hand-drawn decal pinned on the figure at `point` (a face's eyes), its other views by the angle; `on` the field it lies on (default the whole figure: an eye on the skull, not on the lock nearest) */
-  decal(asset: string, point: V3, o?: { views?: { three?: string; profile?: string }; up?: V3; on?: Sdf; lit?: boolean; depth?: number }): DecalPiece;
+  decal(asset: string, point: V3, o?: { views?: DecalViews; up?: V3; on?: Sdf; lit?: boolean | "surface"; glow?: boolean; depth?: number; mode?: "pin" | "wrap"; size?: number | "px"; snap?: boolean | number }): DecalPiece;
   /** brushes scattered on a field (sdf.scatter's: tufts, strands), drawn on the figure before its line round */
   scatter(field: Sdf, o?: Record<string, unknown>): ScatterPiece;
 }
 /** A sweep's shape: `keep(h, a)` which of it there is (a cloak open in front), `shift(h)` the way that height of it is carried off the axis (trailing), `shell` half its thickness (a cloth; none: solid), `paint` as a piece's. */
 export interface SweepOpts { keep?: (h: number, a: number) => unknown; shift?: (h: number) => number[]; shell?: number; paint?: unknown }
-export interface DecalPiece { decal: { asset: string; point: V3; views?: { three?: string; profile?: string }; up?: V3; on?: Sdf; lit?: boolean; depth?: number } }
+export interface DecalPiece { decal: { asset: string; point: V3; views?: DecalViews; up?: V3; on?: Sdf; lit?: boolean | "surface"; glow?: boolean; depth?: number; mode?: "pin" | "wrap"; size?: number | "px"; snap?: boolean | number } }
 export interface ScatterPiece { scatter: { field: Sdf; o: Record<string, unknown> } }
 const frameAt = (deg: number) => { const s = Math.sin(deg * RAD), c = Math.cos(deg * RAD); return { f: [s, c, 0] as V3, r: [c, -s, 0] as V3 }; };
 const num = (v: unknown, d: number, what: string) => { const x = v ?? d; if (!Number.isFinite(x)) throw new PxError(`rig3d: a pose's ${what} is a number, got ${JSON.stringify(v)}`); return x as number; };
@@ -290,9 +291,9 @@ export function jointsOf(B: Body, p: Pose, heading: number): Joints {
       } };
     },
     decal: (asset, point, o = {}) => {
-      if (typeof asset !== "string" || !asset) throw new PxError(`decal(asset, point, { views, up, on, lit }): a sprite's name, got ${JSON.stringify(asset)}`);
+      if (typeof asset !== "string" || !asset) throw new PxError(`decal(asset, point, { views, up, on, lit, mode, size, snap }): a sprite's name, got ${JSON.stringify(asset)}`);
       if (o.on !== undefined && !(o.on instanceof Sdf)) throw new PxError("decal(asset, point, { on }): on is the field it lies on");
-      return { decal: { asset, point: v3(point, "decal(asset, point): point"), views: o.views, up: o.up, on: o.on, lit: o.lit, depth: o.depth } };
+      return { decal: { asset, point: v3(point, "decal(asset, point): point"), views: o.views, up: o.up, on: o.on, lit: o.lit, glow: o.glow, depth: o.depth, mode: o.mode, size: o.size, snap: o.snap } };
     },
     scatter: (field, o = {}) => {
       if (!(field instanceof Sdf)) throw new PxError("scatter(field, opts): brushes scattered on a field (sdf.scatter's options)");

@@ -465,7 +465,7 @@ export function drawWorld(thing: unknown, o: Draw3dOpts, d: Drawers): void {
   for (const n of names) for (const [k, s] of W.details(n, ppmOf(n))) d.splats(s, { ...base, at: at(n), mats: own(n), part: `${n}.${k}` });
   for (const n of names) {
     const b = W.built(n, ppmOf(n));
-    for (const [k, dc] of Object.entries(b.decals)) d.decal(dc.asset, { ...base, at: at(n), on: b.field, point: dc.point, views: dc.views, lit: dc.lit, mode: dc.mode, size: dc.size, up: dc.up, part: `${n}.${k}` });
+    for (const [k, dc] of Object.entries(b.decals)) d.decal(dc.asset, { ...base, at: at(n), on: b.field, point: dc.point, views: dc.views, lit: dc.lit, glow: dc.glow, mode: dc.mode, size: dc.size, up: dc.up, snap: dc.snap, depth: dc.depth, clean: dc.clean, part: `${n}.${k}` });
   }
   const air = names.filter((n) => W.built(n).density).sort((a, b) => at(b)[1] - at(a)[1]);
   for (const n of air) {

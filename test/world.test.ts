@@ -71,6 +71,66 @@ sprite("a", { w: 40, h: 40 }, surface(C, { ppm: 24, view: { kind: "side", pitch:
   assert.ok((wrap.match(/r/g) ?? []).length >= 60, "wrapped 0.4 m across, no holes");
 });
 
+test("wrapped decals: per-heading views (degrees & compass, unmirrored, not double-rotated) and 90-degree snap for tiny digits across 16 headings", () => {
+  // A 3x5 digit "7" (7 red pixels) wrapped onto a top-down vehicle roof across 16 headings
+  const SRC = PAL + `ramps("kgw")
+sprite("d7", { pivot: "center" }, "rrr\\n..r\\n.r.\\n.r.\\n.r.")
+sprite("h0",  { pivot: "center" }, "rrr\\n..r\\n..r\\n..r\\n..r")
+sprite("h22", { pivot: "center" }, "rr.\\n..r\\n..r\\n.r.\\n.r.")
+sprite("h90", { pivot: "center" }, "r..\\nrrr\\n..r")
+const ROOF = sdf.box([0.8, 1.2, 0.3]).at(0, 0, 0.15).mat("m")
+const carSnap = { field: ROOF, parts: {}, details: {}, decals: { num: { asset: "d7", point: [0, 0, 0.3], up: [0, -1, 0], mode: "wrap", size: "px", lit: false, snap: 90 } }, sockets: {} }
+const carSnapBool = { field: ROOF, parts: {}, details: {}, decals: { num: { asset: "d7", point: [0, 0, 0.3], up: [0, -1, 0], mode: "wrap", size: "px", lit: false, snap: true } }, sockets: {} }
+const carViews = { field: ROOF, parts: {}, details: {}, decals: { num: { asset: "h0", point: [0, 0, 0.3], up: [0, -1, 0], mode: "wrap", size: "px", lit: false, views: { "0": "h0", "22": "h22", "90": "h90", "270": "h90" } } }, sockets: {} }
+const carCompass = { field: ROOF, parts: {}, details: {}, decals: { num: { asset: "h0", point: [0, 0, 0.3], up: [0, -1, 0], mode: "wrap", size: "px", lit: false, views: { n: "h0", nne: "h22", e: "h90" } } }, sockets: {} }
+turnaround("sn", carSnap, { view: "top", ppm: 24, n: 16, mats: { m: "kgw" }, light: [0, 0, 1] })
+turnaround("snb", carSnapBool, { view: "top", ppm: 24, headings: ["nne", "e"], mats: { m: "kgw" }, light: [0, 0, 1] })
+turnaround("vw", carViews, { view: "top", ppm: 24, headings: ["n", "nne", "e", "w"], mats: { m: "kgw" }, light: [0, 0, 1] })
+turnaround("cmp", carCompass, { view: "top", ppm: 24, headings: ["n", "nne", "e"], mats: { m: "kgw" }, light: [0, 0, 1] })
+// Field rotated directly via .rotate(90, "z") under fixed camera picks heading 90 ("e")
+const ROT = ROOF.rotate(90, "z")
+sprite("rot90", { w: 40, h: 40 }, surface(ROT, { view: "top", ppm: 24, at: [20, 20], mats: { m: "kgw" } }),
+  decal("h0", { on: ROT, point: [0, 0, 0.3], up: [0, -1, 0], mode: "wrap", size: "px", lit: false, views: { n: "h0", e: "h90", s: "h0", w: "h22" }, view: "top", ppm: 24, at: [20, 20] }))
+`;
+  const p = loadSource(SRC, "t.px.js");
+  // Extract tight red ("r") glyph mask from an image
+  const glyphOf = (name: string) => {
+    const rows = keys(p, name).split("\n");
+    let x0 = Infinity, x1 = -1, y0 = Infinity, y1 = -1;
+    rows.forEach((r, y) => {
+      for (let x = 0; x < r.length; x++) if (r[x] === "r") { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    });
+    return rows.slice(y0, y1 + 1).map((r) => [...r.slice(x0, x1 + 1)].map((ch) => (ch === "r" ? "r" : ".")).join("")).join("\n");
+  };
+  // 1. snap: 90 keeps exact 3x5 "7" at 0° (n) and 22.5° (nne) with zero 22.5° resampling noise, and crisp 90° turn at e (90°)
+  assert.equal(glyphOf("sn_n"), "rrr\n..r\n.r.\n.r.\n.r.", "heading 0 (n): exact upright 3x5 digit");
+  assert.equal(glyphOf("sn_nne"), "rrr\n..r\n.r.\n.r.\n.r.", "heading 22.5 (nne): snapped to 0°, crisp 3x5 digit");
+  assert.equal(glyphOf("sn_nnw"), "rrr\n..r\n.r.\n.r.\n.r.", "heading 337.5 (nnw): snapped to 0°, crisp 3x5 digit");
+  assert.equal(glyphOf("sn_e"), "....r\nrrr.r\n...rr", "heading 90 (e): exact crisp 90° clockwise turn");
+  assert.equal(glyphOf("sn_s"), ".r.\n.r.\n.r.\nr..\nrrr", "heading 180 (s): exact crisp 180° turn");
+  assert.equal(glyphOf("sn_w"), "rr...\nr.rrr\nr....", "heading 270 (w): exact crisp 270° turn (not mirrored from e)");
+  assert.equal(glyphOf("snb_nne"), glyphOf("sn_nne"), "snap: true equals snap: 90");
+  assert.equal(glyphOf("snb_e"), glyphOf("sn_e"), "snap: true at 90° equals snap: 90");
+
+  // 2. Per-heading views ("0", "22", "90", "270") pick exact heading art, laid upright without double-rotation or mirroring
+  assert.equal(glyphOf("vw_n"), "rrr\n..r\n..r\n..r\n..r", "views['0'] at heading n");
+  assert.equal(glyphOf("vw_nne"), "rr.\n..r\n..r\n.r.\n.r.", "views['22'] at heading nne (22.5°), exact unrotated texels");
+  assert.equal(glyphOf("vw_e"), "r..\nrrr\n..r", "views['90'] at heading e");
+  assert.equal(glyphOf("vw_w"), "r..\nrrr\n..r", "views['270'] at heading w (not mirrored horizontally)");
+  assert.equal(glyphOf("cmp_nne"), glyphOf("vw_nne"), "compass key 'nne' matches numeric key '22'");
+  assert.equal(glyphOf("cmp_e"), glyphOf("vw_e"), "compass key 'e' matches numeric key '90'");
+  // Fixed camera (yaw 0 => heading s=180) + field rotated 90° CCW around z (front -y -> +x = east) => heading e (90°)
+  assert.equal(glyphOf("rot90"), "r..\nrrr\n..r", "rotated field under fixed camera picks heading e");
+
+  // 3. Validation errors
+  const bad = (extra: string) => () => loadSource(PAL + `ramps("kgw"); sprite("d", "r"); const B = sdf.box([1, 1, 1])
+sprite("x", { w: 10, h: 10 }, surface(B, { view: "top", ppm: 8, at: [5, 5], mats: { "": "kgw" } }), decal("d", { on: B, point: [0, 0, 0.5], view: "top", ppm: 8, at: [5, 5], ${extra} }))`, "t.px.js").image("x");
+  assert.throws(bad('views: { three: "d", "90": "d" }'), /cannot mix three\/profile with heading keys/);
+  assert.throws(bad('views: { bogus: "d" }'), /must be "three", "profile", a compass name/);
+  assert.throws(bad("snap: 0"), /snap is true \(90 degrees\), false, or degrees between 0 and 360/);
+  assert.throws(bad('snap: "90"'), /snap is true \(90 degrees\), false, or degrees between 0 and 360/);
+});
+
 test("world3d: parts placed by relations, a seed each; an edit changes only what it names and what hangs on it, the rest byte for byte", () => {
   const W = new World({ seed: 4, wind: { from: "right" }, parts: {
     oak: { make: "tree", at: [-2, 0] }, house: { make: "house", at: [2, 1] }, smoke: { make: "smoke", attach: ["house", "chimney"] },

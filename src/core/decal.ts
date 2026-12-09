@@ -16,6 +16,10 @@ import type { Img } from "./image.ts";
 import { peelMoves } from "./scatter.ts";
 import { STILL, Sdf, type V3, compile, isEmpty } from "./sdf.ts";
 import { type SurfaceCanvas, type SurfaceView, clockOf, partIndex, viewOf } from "./surface.ts";
+import { COMPASS } from "./turnaround.ts";
+
+/** Decal view selector: angle-from-eye `{ three?, profile? }` (mirrored on the left) or per-heading map keyed by compass name (`"n"`, `"nne"`, ...) or degrees (`"0"`, `"22"`, `"45"`, ...). */
+export type DecalViews = { three?: string; profile?: string } | Record<string, string>;
 
 export interface DecalOpts {
   /** the field it lies on */
@@ -28,8 +32,10 @@ export interface DecalOpts {
   mode?: "pin" | "wrap";
   /** m across: wrap's width (default a texel to 1/16 m); pin's, texels grown by a whole number to it; "px": a texel to a px where it lies (pin's default) */
   size?: number | "px";
-  /** other views' assets: three quarters and the profile, drawn looking to the picture's right */
-  views?: { three?: string; profile?: string };
+  /** other views' assets: `{ three?, profile? }` drawn looking right (mirrored for left), or per-heading art keyed by compass name (`"n"`, `"nne"`, ...) or degrees (`"0"`, `"22"`, `"45"`, ...) */
+  views?: DecalViews;
+  /** wrap: snap the decal's in-plane screen turn to multiples of this many degrees (`true` = 90; `false` keeps raw surface tangents even with per-heading `views`) */
+  snap?: boolean | number;
   /** pin: how far (m) what is drawn under a texel may lie in front of or behind its point and still take it (default its own width: a lock of hair a little nearer, a surface seen edge on) */
   depth?: number;
   /** its tones stepped by the light there (default true); false: drawn as it is, glowing; "surface": each texel the tone surface() left under it, stepped as far as the texel stands from the art's own commonest tone (a clump drawn + = - takes the form's light and shadow) */
@@ -42,7 +48,38 @@ export interface DecalOpts {
   /** none of it where the surface under it turns edge on to the eye (an eye's pixel on the silhouette of a face turned away), and lit, never darkened into a ramp's darkest (the outline's ink) */
   clean?: boolean;
 }
-export const DECAL_OPTS = ["on", "point", "up", "mode", "size", "views", "depth", "lit", "glow", "view", "ppm", "at", "pixel", "light", "part", "clean"];
+export const DECAL_OPTS = ["on", "point", "up", "mode", "size", "views", "snap", "depth", "lit", "glow", "view", "ppm", "at", "pixel", "light", "part", "clean"];
+/** True when a decal's `views` map uses per-heading compass/degree keys rather than `{ three, profile }`. */
+export function hasHeadingViews(views: unknown): boolean {
+  return !!views && typeof views === "object" && !Array.isArray(views) && Object.keys(views).some((k) => k !== "three" && k !== "profile");
+}
+type ParsedViews = { kind: "angle"; three?: string; profile?: string } | { kind: "heading"; entries: [number, string][] };
+function parseViews(views: unknown, who: string): ParsedViews | undefined {
+  if (views === undefined) return undefined;
+  if (!views || typeof views !== "object" || Array.isArray(views))
+    throw new PxError(`${who}: views must be { three?, profile? } or a per-heading map ({ "0": a, "22": b, ... } or { n: a, ne: b, ... }), got ${JSON.stringify(views)}`);
+  const rec = views as Record<string, unknown>, keys = Object.keys(rec);
+  if (!keys.length) return { kind: "angle" };
+  const angleKeys = keys.filter((k) => k === "three" || k === "profile");
+  const headKeys = keys.filter((k) => k !== "three" && k !== "profile");
+  if (angleKeys.length && headKeys.length)
+    throw new PxError(`${who}: views cannot mix three/profile with heading keys (${headKeys.join(", ")})`);
+  for (const k of keys)
+    if (rec[k] !== undefined && (typeof rec[k] !== "string" || !rec[k]))
+      throw new PxError(`${who}: views['${k}'] must be an asset name string, got ${JSON.stringify(rec[k])}`);
+  if (!headKeys.length) return { kind: "angle", three: rec.three as string | undefined, profile: rec.profile as string | undefined };
+  const entries: [number, string][] = [];
+  for (const k of headKeys) {
+    if (rec[k] === undefined) continue;
+    const low = k.trim().toLowerCase(), ci = COMPASS.indexOf(low);
+    let deg: number;
+    if (ci >= 0) deg = ci * 22.5;
+    else if (/^-?\d+(?:\.\d+)?$/.test(low) && Number.isFinite(Number(low))) deg = ((Number(low) % 360) + 360) % 360;
+    else throw new PxError(`${who}: views key '${k}' must be "three", "profile", a compass name (${COMPASS.join(", ")}), or heading degrees (e.g. "0", "22", "90")`);
+    entries.push([deg, rec[k] as string]);
+  }
+  return { kind: "heading", entries };
+}
 /** clean: how far toward the eye the surface under a texel must face (the normal's share along the view) */
 const EDGE = 0.3;
 interface DecalCanvas extends SurfaceCanvas { asset(name: string): Img }
@@ -61,6 +98,9 @@ export function drawDecal(c: DecalCanvas, name: string, o: DecalOpts = {}): void
   if (o.size !== undefined && !px && !((o.size as number) > 0)) throw new PxError(`${who}: size is m across, above 0, or "px" (a texel to a px), got ${JSON.stringify(o.size)}`);
   if (![undefined, true, false, "surface"].includes(o.lit as never) || ![undefined, true, false].includes(o.glow)) throw new PxError(`${who}: lit is true, false or "surface", glow true or false, got ${JSON.stringify({ lit: o.lit, glow: o.glow })}`);
   if (o.depth !== undefined && !(o.depth > 0)) throw new PxError(`${who}: depth is m in front of or behind its point it may be laid on, above 0, got ${JSON.stringify(o.depth)}`);
+  if (o.snap !== undefined && typeof o.snap !== "boolean" && !(typeof o.snap === "number" && Number.isFinite(o.snap) && o.snap > 0 && o.snap <= 360))
+    throw new PxError(`${who}: snap is true (90 degrees), false, or degrees between 0 and 360 (e.g. 90, 45), got ${JSON.stringify(o.snap)}`);
+  const parsedViews = parseViews(o.views, who);
   const persp = !!o.view && typeof o.view === "object" && "horizon" in o.view, origin = !persp && o.view && typeof o.view === "object" ? (o.view as { origin?: unknown }).origin : undefined;
   const clock = clockOf(c), C = compile(o.on, clock), d = C.d;
   if (isEmpty(C.lo, C.hi)) return;
@@ -74,15 +114,31 @@ export function drawDecal(c: DecalCanvas, name: string, o: DecalOpts = {}): void
   };
   const onto = (q: V3): V3 => { for (let it = 0; it < 3; it++) { const v = d(q[0], q[1], q[2]), g = grad(q); q = [q[0] - g[0] * v, q[1] - g[1] * v, q[2] - g[2] * v]; } return q; };
   p = onto(p);
-  const n = grad(p), cam = viewOf(c, o as never, C.lo, C.hi, undefined, who, persp, K, origin), { W, H, toScreen, axisDepth, R, F, L } = cam;
+  const n = grad(p), cam = viewOf(c, o as never, C.lo, C.hi, undefined, who, persp, K, origin), { W, H, toScreen, axisDepth, R, U, F, L } = cam;
   const toEye = (q: V3): V3 => (persp ? unit([cam.eye[0] - q[0], cam.eye[1] - q[1], cam.eye[2] - q[2]]) : [-F[0], -F[1], -F[2]]);
   const facing = dot(n, toEye(p));
   if (facing < 0.08) return;
-  // which view: by how far the normal turns from the eye; the left side mirrored
-  const ang = (Math.acos(Math.min(1, facing)) * 180) / Math.PI, right = dot(n, R) >= 0;
-  const vname = ang < 25 || !o.views ? name : ang < 65 ? o.views.three ?? name : o.views.profile ?? o.views.three ?? name;
+  // which view: per-heading map (compass name or degrees, unmirrored), or angle from eye (left side mirrored)
+  const perHeading = parsedViews?.kind === "heading" && parsedViews.entries.length > 0;
+  let vname = name;
+  if (perHeading) {
+    const c0 = carry(clock)([0, 0, 0]), c1 = carry(clock)([0, -1, 0]);
+    let fx = c1[0] - c0[0], fy = c1[1] - c0[1];
+    if (Math.hypot(fx, fy) < 1e-6) { fx = 0; fy = -1; }
+    const east = fx * R[0] + fy * R[1], north = fx * -R[1] + fy * R[0];
+    const heading = ((Math.atan2(east, north) * 180) / Math.PI + 360) % 360;
+    let bd = Infinity;
+    for (const [deg, asset] of parsedViews.entries) {
+      const diff = Math.abs(((((heading - deg) % 360) + 540) % 360) - 180);
+      if (diff < bd - 1e-9) { vname = asset; bd = diff; }
+    }
+  } else if (parsedViews?.kind === "angle") {
+    const ang = (Math.acos(Math.min(1, facing)) * 180) / Math.PI;
+    vname = ang < 25 ? name : ang < 65 ? parsedViews.three ?? name : parsedViews.profile ?? parsedViews.three ?? name;
+  }
+  const right = dot(n, R) >= 0;
   let img = c.asset(vname);
-  if (vname !== name && !right) img = img.flip("x");
+  if (!perHeading && vname !== name && !right) img = img.flip("x");
   const vis = c.img.depth, steps = lit ? [c.pal.stepMap(-1), c.pal.stepMap(1)] : undefined;
   const light = (q: V3, nn: V3) => 0.1 + 0.65 * Math.max(0, dot(nn, L)) + 0.2 * (0.5 + 0.5 * nn[2]);
   // k steps along its ramp (clean: never down into a ramp's darkest, the outline's ink: a mouth in shadow stays a mouth)
@@ -129,7 +185,33 @@ export function drawDecal(c: DecalCanvas, name: string, o: DecalOpts = {}): void
     return;
   }
   // wrap: the texels on the surface along its tangents (B up it, T across), each corner put back on it
-  const up = unit(o.up ?? [0, 0, 1]), B0 = unit([up[0] - n[0] * dot(up, n), up[1] - n[1] * dot(up, n), up[2] - n[2] * dot(up, n)]), T = cross(B0, n);
+  let up = unit(o.up ?? [0, 0, 1]);
+  let bx = up[0] - n[0] * dot(up, n), by = up[1] - n[1] * dot(up, n), bz = up[2] - n[2] * dot(up, n);
+  if (Math.hypot(bx, by, bz) < 1e-6) { up = [0, 1, 0]; bx = up[0] - n[0] * dot(up, n); by = up[1] - n[1] * dot(up, n); bz = up[2] - n[2] * dot(up, n); }
+  let B0 = unit([bx, by, bz]), T = cross(B0, n);
+  // snap: quantize the in-plane screen turn (e.g. 90 deg so tiny 3x5 digits don't resample at 22.5 deg);
+  // per-heading views default to screen-upright (0 deg) so pre-rotated heading art isn't double-rotated
+  let snapRad: number | undefined;
+  if (o.snap !== undefined && o.snap !== false) {
+    const step = ((o.snap === true ? 90 : o.snap) * Math.PI) / 180;
+    const theta = Math.atan2(dot(B0, R), dot(B0, U));
+    snapRad = Math.round(theta / step) * step;
+  } else if (perHeading && o.snap !== false) {
+    snapRad = 0;
+  }
+  if (snapRad !== undefined) {
+    const cs = Math.cos(snapRad), sn = Math.sin(snapRad);
+    const rs: V3 = [cs * R[0] - sn * U[0], cs * R[1] - sn * U[1], cs * R[2] - sn * U[2]];
+    const us: V3 = [sn * R[0] + cs * U[0], sn * R[1] + cs * U[1], sn * R[2] + cs * U[2]];
+    const k1 = dot(T, rs), k2 = dot(B0, rs);
+    const vx = k1 * B0[0] - k2 * T[0], vy = k1 * B0[1] - k2 * T[1], vz = k1 * B0[2] - k2 * T[2];
+    if (Math.hypot(vx, vy, vz) > 1e-6) {
+      let B1 = unit([vx, vy, vz]);
+      if (dot(B1, us) < 0) B1 = [-B1[0], -B1[1], -B1[2]];
+      B0 = B1; T = cross(B0, n);
+    }
+  }
+  const eps = snapRad !== undefined ? 1e-4 : 0;
   // ("px": a texel to a px, or to a K x K block, how far a step along the picture's right goes there)
   const s1 = px ? toScreen(p) : null, s2 = px ? toScreen([p[0] + R[0] * 0.1, p[1] + R[1] * 0.1, p[2] + R[2] * 0.1]) : null;
   const ts = px ? (s1 && s2 ? (0.1 * K) / Math.hypot(s2[0] - s1[0], s2[1] - s1[1]) : 1 / 16) : ((o.size as number | undefined) ?? img.w / 16) / img.w, cw = img.w + 1, corner: (V3 | null)[] = [], scr: ([number, number] | null)[] = [], cn: V3[] = [];
@@ -156,7 +238,7 @@ export function drawDecal(c: DecalCanvas, name: string, o: DecalOpts = {}): void
       };
       for (let y = Math.floor(Math.min(...ys)); y <= Math.ceil(Math.max(...ys)); y++)
         for (let x = Math.floor(Math.min(...xs)); x <= Math.ceil(Math.max(...xs)); x++)
-          if (inTri(x + 0.5, y + 0.5, P[0]!, P[1]!, P[2]!) || inTri(x + 0.5, y + 0.5, P[0]!, P[2]!, P[3]!)) { put(x, y, t, z, 0.15); any = true; }
+          if (inTri(x + 0.5 + eps, y + 0.5 + eps, P[0]!, P[1]!, P[2]!) || inTri(x + 0.5 + eps, y + 0.5 + eps, P[0]!, P[2]!, P[3]!)) { put(x, y, t, z, 0.15); any = true; }
       if (!any) { const cx = xs.reduce((a, b) => a + b) / 4, cy = ys.reduce((a, b) => a + b) / 4; put(Math.floor(cx), Math.floor(cy), t, z, 0.15); }
     }
 }

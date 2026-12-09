@@ -1,5 +1,33 @@
 import { type Color, TRANSPARENT } from "./color.ts";
+import { PxError } from "./errors.ts";
 import type { Lit } from "./sunlight.ts";
+
+/** Dimensions and offset of an elliptical ground drop shadow, as fractions of the sprite's opaque width. */
+export interface ShadowBlob {
+  wide?: number;
+  deep?: number;
+  right?: number;
+  down?: number;
+}
+const BLOB_KEYS = ["wide", "deep", "right", "down"];
+
+/** Validate a blob shadow spec `{ wide?, deep?, right?, down? }` (fractions of opaque width). */
+export function parseBlob(raw: unknown, who: string, loc?: string): ShadowBlob {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    throw new PxError(`${who}: expected { wide?, deep?, right?, down? } (fractions of sprite width), got ${JSON.stringify(raw)}`, loc);
+  const o = raw as Record<string, unknown>;
+  const bad = Object.keys(o).filter((k) => !BLOB_KEYS.includes(k));
+  if (bad.length) throw new PxError(`${who}: unknown option ${bad.join(", ")} (takes wide, deep, right, down)`, loc);
+  if (o.wide !== undefined && !(typeof o.wide === "number" && Number.isFinite(o.wide) && o.wide > 0))
+    throw new PxError(`${who}: wide must be a positive number (fraction of sprite width, default 0.8), got ${JSON.stringify(o.wide)}`, loc);
+  if (o.deep !== undefined && !(typeof o.deep === "number" && Number.isFinite(o.deep) && o.deep > 0))
+    throw new PxError(`${who}: deep must be a positive number (fraction of sprite width, default 0.4), got ${JSON.stringify(o.deep)}`, loc);
+  if (o.right !== undefined && !(typeof o.right === "number" && Number.isFinite(o.right)))
+    throw new PxError(`${who}: right must be a finite number (fraction of sprite width, default 0), got ${JSON.stringify(o.right)}`, loc);
+  if (o.down !== undefined && !(typeof o.down === "number" && Number.isFinite(o.down)))
+    throw new PxError(`${who}: down must be a finite number (fraction of sprite width, default 0), got ${JSON.stringify(o.down)}`, loc);
+  return { ...(o.wide !== undefined ? { wide: o.wide as number } : {}), ...(o.deep !== undefined ? { deep: o.deep as number } : {}), ...(o.right !== undefined ? { right: o.right as number } : {}), ...(o.down !== undefined ? { down: o.down as number } : {}) };
+}
 
 export type Axis = "x" | "y" | "xy";
 
@@ -462,6 +490,49 @@ export class Img {
     const o = new Img(x1 - x0 + 1, y1 - y0 + 1);
     for (let i = 0; i < pts.length; i += 3) o.data[(pts[i + 1] - y0) * o.w + pts[i] - x0] = pts[i + 2];
     o.pivot = [px - x0, py - y0];
+    return o;
+  }
+
+  /**
+   * An elliptical ground drop shadow under the image: `wide` (default 0.8) and `deep` (default 0.4)
+   * are its horizontal and vertical diameters as fractions of the opaque bounding box width, shifted
+   * by `right` and `down` (fractions of opaque width, default 0). Anchored at the pivot (or opaque
+   * bottom-center when unpivoted), carrying the pivot so stamp() and tile() align cleanly.
+   */
+  blob(opts: ShadowBlob = {}, color?: Color): Img {
+    const b = this.bounds();
+    if (!b) return this.copy();
+    let col = color;
+    if (col === undefined) {
+      for (let i = 0; i < this.data.length; i++) if (this.data[i] !== TRANSPARENT) { col = this.data[i]; break; }
+      if (col === undefined) return this.copy();
+    }
+    const wide = opts.wide ?? 0.8, deep = opts.deep ?? 0.4, right = opts.right ?? 0, down = opts.down ?? 0;
+    const rx = Math.max(0.5, (b.w * wide) / 2), ry = Math.max(0.5, (b.w * deep) / 2);
+    const cx = (this.pivot ? this.pivot[0] : b.x + b.w / 2) + right * b.w;
+    const cy = (this.pivot ? this.pivot[1] : b.y + b.h) - 0.5 + down * b.w;
+    const x0 = Math.floor(cx - rx - 0.5), x1 = Math.ceil(cx + rx);
+    const y0 = Math.floor(cy - ry - 0.5), y1 = Math.ceil(cy + ry);
+    const pts: number[] = [];
+    for (let y = y0; y <= y1; y++) {
+      const dy = (y + 0.5 - cy) / ry;
+      for (let x = x0; x <= x1; x++) {
+        const dx = (x + 0.5 - cx) / rx;
+        if (dx * dx + dy * dy <= 1) pts.push(x, y);
+      }
+    }
+    if (!pts.length) pts.push(Math.floor(cx), Math.floor(cy));
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < pts.length; i += 2) {
+      if (pts[i] < minX) minX = pts[i];
+      if (pts[i] > maxX) maxX = pts[i];
+      if (pts[i + 1] < minY) minY = pts[i + 1];
+      if (pts[i + 1] > maxY) maxY = pts[i + 1];
+    }
+    const o = new Img(maxX - minX + 1, maxY - minY + 1);
+    for (let i = 0; i < pts.length; i += 2) o.data[(pts[i + 1] - minY) * o.w + (pts[i] - minX)] = col;
+    const [px, py] = this.pivot ?? [0, 0];
+    o.pivot = [px - minX, py - minY];
     return o;
   }
 

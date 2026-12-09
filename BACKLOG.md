@@ -1789,9 +1789,6 @@ Left from phase 6 (details, decals, the scene of parts):
 - [x] **Decals on voxels() and on a mesh of a field**: they lie on the field the grid or the mesh was
   made of (`on: field`), checked against the depth those leave. A hand-modelled mesh (`model()`) still
   takes none: when a modelled building wants a sign (the anchor from the face's plane).
-- [ ] **Views for wrapped decals**: `views` picks a grid by the angle; a `wrap` decal is one grid laid on
-  the surface (it foreshortens on its own). On a hard edge (a prism's) its texels bend round with it.
-  Today: a wrap decal for each face, each its own drawing. When: an emblem round a hard edge reads wrong.
 - [ ] **Brushes by distance**: under 2 cells a detail is a fixed brush (dot, clump, leaf, blade,
   cluster), whatever its size; past that an ellipse. Why: a camera close to a crown could show leaves
   as bigger brushes (a 5x5 leaf) before they turn to ellipses. When: a close-up reads wrong.
@@ -1949,16 +1946,10 @@ See [docs/mounts-improvements.md](docs/mounts-improvements.md) and [docs/perf-no
   `kit.fit.fight().flaws()` arm-stretch tolerance aligned with `reachOf()`, and native `j.rod(..., { behind, over })`
   in `fightDraw` replacing `toUs` depth-offset hacks.
 
-## Open feedback items
-
-- [ ] **Wrapped decal per-heading `views` / 90° snap**: allow wrapped 3D decals (such as small 3×5 digits on vehicles
-  at 16 headings) to pick per-heading art (`views: { "0": a, "22": b, ... }`) or snap in-plane turn to 90° instead of
-  resampling tiny grids at 22.5°.
-- [ ] **Elliptical drop shadows on `of` shade layers**: optional `shadow: "ellipse"` / `blob: { wide, deep, right }` on
-  a `shade: true` layer `of` props so top-down figures can cast soft elliptical ground blobs instead of projected
-  silhouettes.
-- [ ] **Inline / lab part overrides in `lib/characters/kit.px.js`**: `kit.part(key, def)` or accepting inline part
-  objects directly in `kit.character()` specs so A/B part iteration doesn't require mutating internal kit tables.
+- [x] **Wave 8 — Kit part overrides, elliptical `of` shade blobs & wrapped decal `views`/`snap` (2026-12)**:
+  - `kit.part(key, def)` and inline part objects directly in `kit.character()`/`kit.head()`/`kit.thing()`/`kit.check()`/`kit.swap()`/`kit.export()` specs (with optional `base` inheritance, weapon `kind` propagation, and per-part cache isolation) for A/B lab iteration without mutating internal tables.
+  - Elliptical ground drop shadows on `of` shade layers (`shadow: "ellipse"` and/or `blob: { wide, deep, right, down }` as fractions of each sprite's opaque width, plus per-stamp `shadow: "ellipse"` / `{ wide, deep, right, down }` and standalone `cast: "ellipse"`).
+  - Wrapped 3D decal per-heading `views` (keyed by compass names `n..nnw` and/or heading degrees `"0"`, `"22"`, `"45"`, ..., un-mirrored and upright on the surface, disabling `turnaround` `mirror: "auto"`) and `snap: true | deg` (e.g. `90`) to snap in-plane screen turn so tiny wrapped grids stay crisp across 16 headings without 22.5° resampling noise.
 
 
 

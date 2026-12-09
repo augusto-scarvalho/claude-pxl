@@ -521,3 +521,75 @@ sprite("flaws_ok", { w: 1, h: 1 }, (c) => { if (punchFlaws.length === 0) c.px(0,
     assert.ok(frs.length >= 4 && frs.every((fr) => fr.img.bounds()), `${name} rendered all frames cleanly`);
   }
 });
+
+test("kit.part() and inline part overrides: A/B iteration without mutating tables, cache isolation, base inheritance, and validation", () => {
+  const p = loadArt(INC + `
+    const hadHat = "lab_crown" in kit.HATS
+    // 1. Inline A/B headwear objects directly in kit.character() without touching kit.HATS / kit.parts
+    const hatA = { field: sdf.cylinder(5.2, 2.2).at(0, 0, 4.4).mat(kit.KEYS.hat), colors: { hat: "red" }, reach: 8 }
+    const hatB = { field: sdf.cylinder(6.4, 5.2).at(0, 0, 5.4).mat(kit.KEYS.hat), colors: { hat: "navy" }, reach: 11 }
+    kit.character("ab_a1", { outfit: "bare", hair: "none", headwear: hatA, dirs: ["s"] })
+    kit.character("ab_a2", { outfit: "bare", hair: "none", headwear: hatA, colors: { hat: "green" }, dirs: ["s"] })
+    kit.character("ab_b",  { outfit: "bare", hair: "none", headwear: hatB, dirs: ["s"] })
+    const stillUnmutated = !("lab_crown" in kit.HATS) && !hadHat
+
+    // 2. Inline torso override with base inheritance + custom draw
+    kit.character("inline_torso", {
+      outfit: "bare", hair: "none",
+      torso: {
+        base: "tunic",
+        colors: { torso: "navy" },
+        draw: (F) => ({ shirt: F.wrap(F.waist - 0.5, F.top + 0.1, 1.8, { paint: () => kit.KEYS.torso }) }),
+      },
+      dirs: ["s"],
+    })
+
+    // 3. kit.part(key, def): register and re-override the same key without stale figure/head cache collisions
+    kit.part("lab_crown", { slot: "headwear", field: sdf.cylinder(4.8, 1.4).at(0, 0, 4.3).mat(kit.KEYS.hat), colors: { hat: "mustard" }, reach: 8 })
+    kit.character("reg_v1", { outfit: "bare", hair: "none", headwear: "lab_crown", dirs: ["s"] })
+    kit.part("lab_crown", { slot: "headwear", field: sdf.cone(5.8, 7.5, 0.4).at(0, 0, 4.3).mat(kit.KEYS.hat), colors: { hat: "plum" }, reach: 13 })
+    kit.character("reg_v2", { outfit: "bare", hair: "none", headwear: "lab_crown", dirs: ["s"] })
+
+    // 4. Derived weapon via kit.part({ base: "sword" }) keeps blade fighting kind (supports slash!) + inline kit.thing()
+    kit.part("lab_blade", {
+      base: "sword",
+      colors: { steel: "silver", fit: "gilt", gear: "black" },
+      make: (X) => [sdf.capsule(X.G, [X.G[0] + X.j.f[0] * 10, X.G[1] + X.j.f[1] * 10, X.G[2] + 6], 0.9, 0.4).mat(kit.KEYS.steel)],
+    })
+    kit.character("fencer", { outfit: "bare", hair: "none", held: "lab_blade", moves: ["stand", "slash"], dirs: ["sw"] })
+    kit.thing("inline_wand", {
+      slots: ["held"],
+      colors: { wood: "oak", gem: "azure" },
+      make: (X) => [sdf.capsule(X.G, [X.G[0], X.G[1], X.G[2] + 8], 0.5, 0.4).mat(kit.KEYS.wood)],
+    }, { dirs: ["s"] })
+    kit.head("lab_head", { hair: "none", headwear: "lab_crown" })
+
+    sprite("meta_ok", { w: 1, h: 1 }, (c) => { if (stillUnmutated && "lab_crown" in kit.HATS && "lab_blade" in kit.THINGS) c.px(0, 0, "k") })
+  `, "kit-part.px.js");
+
+  assert.ok((p.image("meta_ok").get(0, 0) & 255) > 0, "inline parts should not mutate tables; kit.part should register cleanly");
+  // Same inline object reuses rig cache (shared _kf_ab_a1) while distinct inline object hatB renders taller
+  const figNames = [...p.figures.keys()];
+  assert.ok(figNames.some((k) => k.includes("_kf_ab_a1")) && !figNames.some((k) => k.includes("_kf_ab_a2")),
+    `expected shared inline part object to deduplicate rig cache, got ${figNames.join(", ")}`);
+  const a1 = p.image("ab_a1_stand_s"), a2 = p.image("ab_a2_stand_s"), b = p.image("ab_b_stand_s");
+  assert.notEqual(a1.hash(), a2.hash(), "palette override on shared inline part should swap colors");
+  assert.ok(b.bounds()!.h > a1.bounds()!.h, `taller inline hatB (${b.bounds()!.h}px) should exceed hatA (${a1.bounds()!.h}px)`);
+
+  // Re-registering the same kit.part key produces a fresh render, not a stale cache hit
+  const v1 = p.image("reg_v1_stand_s"), v2 = p.image("reg_v2_stand_s");
+  assert.notEqual(v1.hash(), v2.hash(), "re-registering kit.part with same key must invalidate cache");
+  assert.ok(v2.bounds()!.h > v1.bounds()!.h, `taller cone v2 (${v2.bounds()!.h}px) should exceed flat v1 (${v1.bounds()!.h}px)`);
+
+  // Inline torso, derived weapon slash, inline kit.thing, and kit.head all render non-empty
+  for (const n of ["inline_torso_stand_s", "fencer_stand_sw", "inline_wand_stand_s", "lab_head_s"]) {
+    assert.ok(p.image(n).bounds(), `${n} should render non-empty pixels`);
+  }
+  assert.equal(p.frames("fencer_slash_sw").length, 6, "derived blade weapon should inherit sword's slash move");
+
+  // Validation errors
+  assert.throws(() => loadArt(INC + `kit.character("bad", { headwear: { slot: "torso" }, dirs: ["s"] })`, "e1.px.js"), /declares slot 'torso'/);
+  assert.throws(() => loadArt(INC + `kit.part("bad", { draw: () => ({}) })`, "e2.px.js"), /specify slot/);
+  assert.throws(() => loadArt(INC + `kit.part("bad", { base: "nope" })`, "e3.px.js"), /no base part 'nope'/);
+  assert.throws(() => loadArt(INC + `kit.part("ambig", { base: "bandana" })`, "e4.px.js"), /exists in multiple slots/);
+});

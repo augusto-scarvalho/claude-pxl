@@ -127,7 +127,7 @@ One line per area; `PXL help <name>` prints full details for any op or option.
 - **Existing art**: `sprite("x", { png, normals, area, shrink, palettize })`, `anim(..., { png, frames })`, `rampmap`.
 - **Out**: `sheet()` (+ JSON with tags, `cell`, `format`, `scale`, `slots`, `normalSuffix`/`emitSuffix`),
   GIFs, Tiled `.tmj`, `build --aseprite`, `build --share 4`.
-- **Light**: `shade:`/`light:` layers, `cast` shadows (`of` a layer; `"sun"` for `look3d`),
+- **Light**: `shade:`/`light:` layers, `cast` shadows (`of` a layer; `"sun"`, `shadow: "ellipse"`/`blob`),
   `relight`/`plate()`, `glow`, `lighting()` ([lighting.md](lighting.md)).
 - **Text**: built-in 3×5 `text()`, or `include` `lib/ui/font5x7.px.js` for `{ font: "5x7" }`; `bubble()`.
 - **Meters & HD-2D**: `perspective()`, `plane()`, `terrain()`, `solids()`/`shadows()`, `mesh()` +
@@ -138,7 +138,7 @@ One line per area; `PXL help <name>` prints full details for any op or option.
   `trail()`, `ability()`; `cast(spell(...))` (per-primitive depth in `mesh()`; `depth: "single"` legacy).
 - **3D fields**: `sdf` (`frustum`, `planeAt`, `lathe`, `prism`, `orient`, `grow`, closed planes, `mat({ override: true })`) via
   `surface()` (`flat`, `clean`), `voxels()`, `mesh()`, `volume()`, `draw3d()`, `sdf.scatter` +
-  `sdf.splats("file.ply")` + `splats({ cast })`, `decal()`, `world3d` + `make3d` + `expect3d`, scoped `look3d`,
+  `sdf.splats("file.ply")` + `splats({ cast })`, `decal({ views, snap })`, `world3d` + `make3d` + `expect3d`, scoped `look3d`,
   `turnaround({ sockets, pivot })`, `rig3d` (`rig3d.joints()`, `.field()`, per-move `w`/`h`/`pivot`/`headings`,
   `shift`, `j.frustum()`, `j.union()`, `j.rod`/`j.smear` `{ over }`, `over: "depth"`, `views` `{ grid, on }` retouch), `export3d` (`PXL help "scenes 17"`).
 - **Procedural texture**: `hash`, `vnoise`, `fbm`, `fbmLoop`, `bayer`, `seamless` (`PXL help vnoise`).

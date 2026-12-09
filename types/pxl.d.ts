@@ -12,6 +12,10 @@ declare global {
 
   /** A lane(): (x, y) => [s along it, u to its right]; total its length; point(s, u) where that is. */
   type PxLane = ((x: number, y: number) => [number, number]) & { total: number; point(s: number, u?: number): [number, number] };
+  /** Elliptical ground drop shadow dimensions & offset, as fractions of each sprite's opaque width (default wide 0.8, deep 0.4, right 0, down 0). */
+  interface PxShadowBlob { wide?: number; deep?: number; right?: number; down?: number }
+  /** Decal view selector: angle-from-eye `{ three?, profile? }` (mirrored on the left) or per-heading map keyed by compass name (`"n"`, `"nne"`, ...) or degrees (`"0"`, `"22"`, `"45"`, ...). */
+  type PxDecalViews = { three?: string; profile?: string } | Record<string, string>;
   interface PxPlace {
     /** Of a group or glob, the member whose drawing is nearest this height in px (sizes of one thing). */
     fit?: number;
@@ -43,10 +47,10 @@ declare global {
     smear?: [number, number] | { from: [number, number]; c?: PxColor };
     /** Paint every opaque pixel this color: hit flashes, cast shadows, silhouettes. */
     silhouette?: PxColor;
-    /** Lay the asset flat on the ground as its cast shadow: a pixel h above the base lands h * [kx, ky] away; a stamp's away from a light: { from: [x, y] (on the horizon) or [x, y, h], len? }. */
-    cast?: [number, number] | { from: number[]; len?: number };
-    /** In a layer a shade layer casts (its `of`): false, none; or its own cast ("sun": look3d()'s light). */
-    shadow?: false | [number, number] | { from: number[]; len?: number } | "sun";
+    /** Lay the asset flat on the ground as its cast shadow: a pixel h above the base lands h * [kx, ky] away; `"ellipse"` or `{ wide?, deep?, right?, down? }` for an elliptical ground blob; a stamp's away from a light: { from: [x, y] (on the horizon) or [x, y, h], len? }. */
+    cast?: [number, number] | { from: number[]; len?: number } | "ellipse" | PxShadowBlob;
+    /** In a layer a shade layer casts (its `of`): false, none; its own cast ("sun": look3d()'s light); or `"ellipse"` / `{ wide?, deep?, right?, down? }` for an elliptical ground blob. */
+    shadow?: false | [number, number] | { from: number[]; len?: number } | "sun" | "ellipse" | PxShadowBlob;
     /** Where cast measures height from: the pivot's row (default), or each column's lowest pixel (a hem or a base that isn't level). */
     castBase?: "pivot" | "column";
     /** Attach to a socket of an earlier stamp in this asset, "id.socket"; x, y become an offset from it. */
@@ -218,8 +222,8 @@ declare global {
     /** With a list of swaps: where it is along them (0 the first, 1.5 halfway from the second to the third), the later one ordered-dithered in; or (c) => that (c.frame, c.camera). */
     mix?: number | ((c: PxCanvas) => number);
     shade?: boolean | number | Record<string, PxColor>; light?: boolean | number | Record<string, PxColor>;
-    /** A shade layer drawing the shadows of these layers' stamps and tiles (their functions' too: a route's walker), laid down by `cast` ("sun": look3d()'s light on a world: { view: "top" }) or each one's `shadow`, but those named in `except`. */
-    of?: string | string[]; cast?: [number, number] | { from: number[]; len?: number } | "sun"; except?: string[];
+    /** A shade layer drawing the shadows of these layers' stamps and tiles (their functions' too: a route's walker), laid down by `cast` ("sun": look3d()'s light on a world: { view: "top" }) or as elliptical ground blobs (`shadow: "ellipse"` / `blob: { wide?, deep?, right?, down? }`), or each one's `shadow`, but those named in `except`. */
+    of?: string | string[]; cast?: [number, number] | { from: number[]; len?: number } | "sun"; shadow?: "ellipse"; blob?: PxShadowBlob; except?: string[];
     /** Color math with what's below (new colors, off the palette; palettize snaps them back). */
     blend?: "normal" | "multiply" | "screen" | "add" | "overlay"; opacity?: number; palettize?: boolean;
     /** Reference / guide layer: shown over the art in previews (true, or a 0..1 strength), left out of the exported image. */
@@ -448,8 +452,8 @@ declare global {
   }
   /** decal()'s options: the field it lies on, where (its rest frame), its up, pin or wrap, its size, other views, lit or glowing, the view as surface()'s, its part. */
   interface PxDecalOpts {
-    /** size: m across, or "px" (a texel to a px where it lies); lit: stepped by the light (true), as drawn and glowing (false), or "surface" (steps from the tone surface() left under it); glow: marked as giving light (default with lit false) */
-    on: PxSdf; point: number[]; up?: number[]; mode?: "pin" | "wrap"; size?: number | "px"; views?: { three?: string; profile?: string }; lit?: boolean | "surface"; glow?: boolean;
+    /** size: m across, or "px" (a texel to a px where it lies); views: `{ three?, profile? }` (mirrored left) or per-heading compass/degree map (`{ "0": a, "22": b, ... }`); snap: wrap in-plane screen turn snap in degrees (`true` = 90; `false` keeps raw tangents); lit: stepped by the light (true), as drawn and glowing (false), or "surface" (steps from the tone surface() left under it); glow: marked as giving light (default with lit false) */
+    on: PxSdf; point: number[]; up?: number[]; mode?: "pin" | "wrap"; size?: number | "px"; views?: PxDecalViews; snap?: boolean | number; lit?: boolean | "surface"; glow?: boolean;
     /** pin: m in front of or behind its point what is drawn under a texel may lie and still take it (default its own width) */
     depth?: number;
     view?: PxSurfaceView; ppm?: number; at?: number[]; pixel?: number; light?: number[] | "view"; part?: string;
@@ -457,7 +461,7 @@ declare global {
     clean?: boolean;
   }
   /** What a builder makes: a field (or a density and its look), named parts, details, decals, sockets. */
-  interface PxBuilt { field?: PxSdf; density?: PxDensity; parts: Record<string, PxSdf>; details: Record<string, PxScatterOpts>; decals: Record<string, { asset: string; point: PxV3 }>; sockets: Record<string, PxV3> }
+  interface PxBuilt { field?: PxSdf; density?: PxDensity; parts: Record<string, PxSdf>; details: Record<string, PxScatterOpts>; decals: Record<string, { asset: string; point: PxV3; views?: PxDecalViews; lit?: boolean | "surface"; glow?: boolean; mode?: "pin" | "wrap"; size?: number | "px"; up?: number[]; snap?: boolean | number; depth?: number; clean?: boolean }>; sockets: Record<string, PxV3> }
   /** A scene as data: named parts by builders and relations; an edit of it, what changed, where a part stands. */
   interface PxWorld { readonly kind: "world"; readonly names: string[]; edit(changes: Record<string, unknown>): PxWorld; changed(other: PxWorld): string[]; place(name: string, clock?: PxClock): PxV3; built(name: string): PxBuilt }
   interface PxPartSpec { make: "tree" | "pine" | "bush" | "rock" | "house" | "crystal" | "mist" | "smoke" | (string & {}); params?: Record<string, unknown>; seed?: number; at?: number[] | ((c: PxClock) => number[]); on?: string; beside?: [string, string, number?]; around?: string; attach?: [string, string];
@@ -495,8 +499,8 @@ declare global {
     union(pieces: (PxPiece | PxSdf)[], opts?: { smooth?: PxNum; part?: string }): PxSdf;
     /** a surface swept round an upright through base from z0 up to z1: keep(h, a) the part there is, shift(h) [dx, dy] that height carried off the axis, shell half its thickness (a cloth) */
     sweep(base: PxV3, z0: number, z1: number, radius: (h: number, a: number) => number, o?: { keep?: (h: number, a: number) => unknown; shift?: (h: number) => number[]; shell?: number; paint?: PxPiece["paint"] }): PxPiece;
-    /** hand-drawn pixel art pinned on the figure at point, its other views by the angle (as decal()) */
-    decal(asset: string, point: PxV3, o?: { views?: { three?: string; profile?: string }; up?: PxV3; on?: PxSdf; depth?: number; lit?: boolean }): { decal: object };
+    /** hand-drawn pixel art pinned or wrapped on the figure at point, its other views by angle or per-heading (as decal()) */
+    decal(asset: string, point: PxV3, o?: { views?: PxDecalViews; up?: PxV3; on?: PxSdf; depth?: number; lit?: boolean | "surface"; glow?: boolean; mode?: "pin" | "wrap"; size?: number | "px"; snap?: boolean | number }): { decal: object };
     /** sdf.scatter's brushes on a field (strands, tufts), drawn on the figure before the line round it */
     scatter(field: PxSdf, o?: PxScatterOpts): { scatter: object };
     screen(p: number[]): [number, number]; depth(p: number[]): number;

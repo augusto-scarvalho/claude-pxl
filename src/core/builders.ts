@@ -5,6 +5,7 @@
 // (sockets: the chimney's top), and takes parameters that mean something (canopy, twist, wind, moss,
 // snow) rather than radii. Each part's random choices come from its own seed, so changing one part's
 // parameter leaves the others' numbers as they were. The fields are those of examples/sdf/kit.px.js.
+import type { DecalViews } from "./decal.ts";
 import { PxError } from "./errors.ts";
 import type { ScatterOpts } from "./scatter.ts";
 import { type Clock, Density, type DensityOpts, Sdf, type V3, fbm3, sdf } from "./sdf.ts";
@@ -12,7 +13,7 @@ import { hash, rng } from "./util.ts";
 
 const TAU = 2 * Math.PI;
 /** A decal a builder pins: an asset (by name), where on its field, its other views, lit or glowing. */
-export interface BuiltDecal { asset: string; point: V3; views?: { three?: string; profile?: string }; lit?: boolean; mode?: "pin" | "wrap"; size?: number; up?: number[] }
+export interface BuiltDecal { asset: string; point: V3; views?: DecalViews; lit?: boolean | "surface"; glow?: boolean; mode?: "pin" | "wrap"; size?: number | "px"; up?: number[]; snap?: boolean | number; depth?: number; clean?: boolean }
 /** What a builder makes: a solid (a field, its named parts) or air (a density and how it is drawn); details, decals, sockets. */
 export interface Built {
   field?: Sdf;

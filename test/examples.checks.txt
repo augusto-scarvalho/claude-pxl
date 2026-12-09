@@ -322,8 +322,8 @@ lib/characters/hero32.px.js: 7 warnings (0 scenes (0 frames, 0 distinct placemen
 lib/characters/hero_side.px.js: 0 warnings (0 scenes (0 frames, 0 distinct placements), 0 rigs, 0 other assets with a front marker)
   ran: boxes on 108 frames, genres' checks on 53 frames, genres' ink by category on 54 frames (and its line's L-corners), cards' cells against their drawing on 1, views' rows on 1, figures' feet on 108 poses; not run: front marker (nothing has one)
 lib/characters/kit.px.js: 1 warning (0 scenes (0 frames, 0 distinct placements), 0 rigs, 0 other assets with a front marker)
-  ran: cards' cells against their drawing on 5, views' rows on 2, figures' feet on 80 poses; not run: front marker (nothing has one)
-  rig3d (kit.px.js:3997:3) › WARNING: rig3d: '_kb_beast' (stand): pose clipped at bottom of its 30x42 frame; widen w/h or omit them to auto-size
+  ran: cards' cells against their drawing on 9, views' rows on 2, figures' feet on 144 poses; not run: front marker (nothing has one)
+  rig3d (kit.px.js:7617:3) › WARNING: rig3d: '_kb_beast' (stand): pose clipped at bottom of its 30x42 frame; widen w/h or omit them to auto-size
 lib/characters/knight.px.js: 0 warnings (0 scenes (0 frames, 0 distinct placements), 69 rigs, 150 other assets with a front marker)
   ran: front marker on 150, cards' cells against their drawing on 1, rig parts 690
 lib/characters/miko.px.js: 16 warnings (0 scenes (0 frames, 0 distinct placements), 0 rigs, 0 other assets with a front marker)

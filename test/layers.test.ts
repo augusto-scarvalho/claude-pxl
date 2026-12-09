@@ -189,3 +189,55 @@ test("a layer's swap as a list mixed by mix: the next map ordered-dithered in by
   assert.match(failure(PAL + 'sprite("s", { w: 1, h: 1 }, layer("l", { swap: [{}, {}], mix: "dusk" }, px(0, 0, "r")))', "s").message, /mix is where it is along swap's maps/);
   assert.match(failure(PAL + 'sprite("s", { w: 1, h: 1 }, layer("l", { mix: 1 }, px(0, 0, "r")))', "s").message, /mix goes with swap/);
 });
+
+test("elliptical drop shadows on of shade layers: shadow \"ellipse\", blob { wide, deep, right, down }, per-stamp overrides, relations, and validation", () => {
+  const P = PAL + `ramps("kr")
+sprite("fig", { w: 10, h: 10, pivot: "bottom" }, rect(1, 0, 8, 10, "w"))
+sprite("unpiv", { w: 6, h: 4 }, rect(0, 0, 6, 4, "w"))
+`;
+  // 1. shadow: "ellipse" casts a centered ground oval at the feet instead of a tall projected silhouette
+  const ell = art(P + `scene("s", { w: 20, h: 16, bg: "r" },
+    layer("sh", { shade: true, of: "props", shadow: "ellipse" }),
+    layer("props", stamp("fig", 10, 12)))`, "s").split("\n");
+  // The figure's feet end at row 11 (pivot y=12): shadow oval must extend onto row 12 (below the feet) and NOT project onto row 4
+  assert.ok(ell[12].includes("k"), `expected elliptical blob below feet on row 12: ${ell[12]}`);
+  assert.ok(!ell[4].includes("k"), `expected no silhouette shadow high up on row 4: ${ell[4]}`);
+  // Symmetric horizontally around x=10 (columns 0..19: col x mirrors col 19-x on row 12)
+  assert.equal(ell[12], [...ell[12]].reverse().join(""), `expected centered symmetric blob on row 12: ${ell[12]}`);
+
+  // 2. blob: { wide, deep, right } activates elliptical shadows without cast and shifts right (including on flipped copies)
+  const shifted = art(P + `scene("s", { w: 20, h: 16, bg: "r" },
+    layer("sh", { shade: true, of: "props", blob: { wide: 0.75, deep: 0.5, right: 0.25 } }),
+    layer("props", stamp("fig", 10, 12, { flip: "x" })))`, "s").split("\n");
+  const kSpan = (row: string) => [row.indexOf("k"), row.lastIndexOf("k")];
+  const [c0, c1] = kSpan(ell[12]), [s0, s1] = kSpan(shifted[12]);
+  assert.ok(s0 > c0 && s1 > c1, `expected right: 0.25 to shift blob right (${s0}..${s1} vs ${c0}..${c1})`);
+
+  // 3. Per-stamp overrides: mixed cast layer with one stamp opting into ellipse, plus shadow: false and cast override on ellipse layer
+  const mixed = art(P + `scene("s", { w: 24, h: 14, bg: "r" },
+    layer("sh", { shade: true, of: "props", cast: [0, 0.5] }),
+    layer("props",
+      stamp("fig", 6, 10, { shadow: "ellipse" }),
+      stamp("fig", 18, 10, { shadow: false })))`, "s").split("\n");
+  assert.ok(mixed[10].slice(0, 12).includes("k"), "left figure opted into shadow: \"ellipse\"");
+  assert.ok(!mixed[10].slice(12).includes("k") && !mixed[11].slice(12).includes("k"), "right figure shadow: false draws no shadow");
+
+  // 4. Unpivoted sprite, tile(), standalone cast: "ellipse", and beside relation (reads real body, not blob)
+  const unpiv = art(P + `scene("s", { w: 12, h: 10, bg: "r" },
+    layer("sh", { shade: true, of: "props", shadow: "ellipse", blob: { wide: 1, deep: 0.5 } }),
+    layer("props", stamp("unpiv", 3, 3)))`, "s").split("\n");
+  assert.ok(unpiv[7].includes("k"), `expected unpivoted sprite blob centered under bottom row (row 7): ${unpiv[7]}`);
+  const tiled = art(P + `scene("s", { w: 16, h: 10, bg: "r" },
+    layer("sh", { shade: true, of: "props", shadow: "ellipse", blob: { wide: 0.8, deep: 0.5 } }),
+    layer("props", tile("unpiv", 1, 2, 2, 1)))`, "s").split("\n");
+  assert.ok(tiled[6].slice(0, 8).includes("k") && tiled[6].slice(7).includes("k"), `expected tile() elliptical shadows under both tiles: ${tiled[6]}`);
+  const standalone = art(P + `scene("s", { w: 14, h: 10, bg: "r" },
+    layer("sh", { shade: true }, stamp("fig", 7, 8, { cast: "ellipse" })))`, "s").split("\n");
+  assert.ok(standalone[8].includes("k") && !standalone[2].includes("k"), "standalone cast: \"ellipse\" draws oval at pivot");
+  // Validation errors
+  assert.match(failure(P + 'scene("s", { w: 8, h: 8 }, layer("sh", { shade: true, shadow: "ellipse" }))', "s").message, /add of:/);
+  assert.match(failure(P + 'scene("s", { w: 8, h: 8 }, layer("sh", { shade: true, of: "p", cast: [1, 0], shadow: "ellipse" }), layer("p"))', "s").message, /not both/);
+  assert.match(failure(P + 'scene("s", { w: 8, h: 8 }, layer("sh", { shade: true, of: "p", shadow: "box" }), layer("p"))', "s").message, /shadow must be "ellipse"/);
+  assert.match(failure(P + 'scene("s", { w: 8, h: 8 }, layer("sh", { shade: true, of: "p", blob: { wide: 0 } }), layer("p"))', "s").message, /wide must be a positive number/);
+  assert.match(failure(P + 'scene("s", { w: 8, h: 8 }, layer("sh", { shade: true, of: "p", blob: { bogus: 1 } }), layer("p"))', "s").message, /unknown option bogus/);
+});

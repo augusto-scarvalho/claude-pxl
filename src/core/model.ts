@@ -2,7 +2,7 @@
 // until build time, so references between assets are order-independent.
 import type { Palette } from "./palette.ts";
 import type { Color } from "./color.ts";
-import type { Img } from "./image.ts";
+import type { Img, ShadowBlob } from "./image.ts";
 import type { Canvas } from "./canvas.ts";
 import type { Region } from "./util.ts";
 import type { Rule2d } from "./expect.ts";
@@ -25,9 +25,13 @@ export interface LayerOpts {
   /** Blend layer: instead of drawing, step what's below darker/lighter where this layer is opaque. */
   shade?: boolean | number | Record<string, string>;
   light?: boolean | number | Record<string, string>;
-  /** A shade layer drawing the shadows of these layers' stamps and tiles, their functions' too (`shadow: false` leaves one out, `shadow: k` its own cast), cast by `cast` ("sun": look3d()'s light, on a world seen from above), but those named in `except`. */
+  /** A shade layer drawing the shadows of these layers' stamps and tiles, their functions' too (`shadow: false` leaves one out, `shadow: k` its own cast or `"ellipse"` / `{ wide?, deep?, right?, down? }`), cast by `cast` ("sun": look3d()'s light, on a world seen from above) or `shadow: "ellipse"` / `blob`, but those named in `except`. */
   of?: string | string[];
   cast?: [number, number] | { from: number[]; len?: number } | "sun";
+  /** With `of` on a shade layer: `"ellipse"` draws elliptical ground drop shadows instead of projected silhouettes. */
+  shadow?: "ellipse";
+  /** With `of` on a shade layer: elliptical drop shadow size/offset as fractions of each sprite's opaque width (`wide` 0.8, `deep` 0.4, `right` 0, `down` 0); setting `blob` without `cast` activates elliptical shadows. */
+  blob?: ShadowBlob;
   except?: string[];
   /** Fraction (0..1) of a blend layer's pixels that apply (ordered dither). */
   density?: number;
@@ -342,10 +346,10 @@ export interface PlaceOpts {
   floor?: string;
   /** Paint every opaque pixel this color: hit flashes, cast shadows, silhouettes. */
   silhouette?: string;
-  /** Lay the asset flat on the ground as its shadow: a pixel h above the base lands h * [kx, ky] away; stamp: or away from a light, `{ from: [x, y] or [x, y, h], len? }`. */
-  cast?: [number, number] | { from: number[]; len?: number };
-  /** In a layer a shade layer casts (`of`): false, no shadow; its own cast instead of the layer's. */
-  shadow?: false | [number, number] | { from: number[]; len?: number } | "sun";
+  /** Lay the asset flat on the ground as its shadow: a pixel h above the base lands h * [kx, ky] away; `"ellipse"` or `{ wide?, deep?, right?, down? }` for an elliptical ground blob; stamp: or away from a light, `{ from: [x, y] or [x, y, h], len? }`. */
+  cast?: [number, number] | { from: number[]; len?: number } | "ellipse" | ShadowBlob;
+  /** In a layer a shade layer casts (`of`): false, no shadow; its own cast (`[kx, ky]`, `{ from, len }`, `"sun"`) or elliptical ground blob (`"ellipse"`, `{ wide?, deep?, right?, down? }`) instead of the layer's. */
+  shadow?: false | [number, number] | { from: number[]; len?: number } | "sun" | "ellipse" | ShadowBlob;
   /**
    * Where `cast` measures heights from: "pivot" (default), the pivot's row; "column", each column's
    * own lowest pixel (a base that isn't level: a tent seen at an angle, a crate on a slope).
