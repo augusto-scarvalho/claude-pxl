@@ -237,7 +237,7 @@ function asphalt(c) {
 // up], rx, ry, key } (crowns, boulders). The same parts draw it and cast its shadow, so a mandacaru's
 // shadow has its arms, a shrub's has its twigs, the walker's has their legs.
 const stick = (x0, u0, x1, u1, half, key, z0 = 0, z1 = z0) => ({ a: [x0, z0, u0], b: [x1, z1, u1], half, key })
-const blob = (x, u, rx, ry, key, z = 0) => ({ e: [x, z, u], rx, ry, key })   // + ghost: casts only; dapple: the share of its shadow that is shade
+const clump = (x, u, rx, ry, key, z = 0) => ({ e: [x, z, u], rx, ry, key })   // + ghost: casts only; dapple: the share of its shadow that is shade
 
 // Real sizes: mandacaru 3-6 m, xique-xique under 1.2 m, catingueira and jurema 1.4-3.2 m, juazeiro
 // 5-7 m, boulders up to 3 m, a fence post 1.2-1.5 m, a pole 9 m, the windmill 9.5 m, the house 3.4 m.
@@ -265,21 +265,21 @@ const BUILD = {
     return { parts, height: 1.2, foot: [spread * 0.9, spread * 0.6], ramp: "cCrR", spines: "F" }
   },
   // coroa-de-frade: a cactus the size of a fist, with a red cap
-  coroa: () => ({ parts: [blob(0, 0.1, 0.13, 0.1, "C"), blob(0, 0.22, 0.06, 0.035, "f")], height: 0.26, foot: [0.18, 0.14], ramp: "cCrR" }),
+  coroa: () => ({ parts: [clump(0, 0.1, 0.13, 0.1, "C"), clump(0, 0.22, 0.06, 0.035, "f")], height: 0.26, foot: [0.18, 0.14], ramp: "cCrR" }),
   // catingueira, jurema: leafless in the dry season, all twigs, a few dry leaves still hanging on
   shrub(p, r) {
     const h = 1.4 + p.v * 1.8, parts = []
     const grow = (x, z, u, ang, len, depth) => {
       const x1 = x + Math.sin(ang) * len, u1 = u + Math.cos(ang) * len, z1 = z + (r() - 0.5) * len * 0.6
       parts.push(stick(x, u, x1, u1, 0.017 * (depth + 1), depth > 1 ? "t" : "u", z, z1))
-      if (depth === 0) { if (r() < 0.3) parts.push(blob(x1, u1, 0.07, 0.05, "F", z1)); return }
+      if (depth === 0) { if (r() < 0.3) parts.push(clump(x1, u1, 0.07, 0.05, "F", z1)); return }
       const n = 2 + (r() < 0.35 ? 1 : 0)
       for (let i = 0; i < n; i++) grow(x1, z1, u1, ang + (i - (n - 1) / 2) * (0.5 + r() * 0.35) + (r() - 0.5) * 0.3, len * (0.62 + r() * 0.2), depth - 1)
     }
     const stems = 2 + Math.floor(r() * 2)
     for (let i = 0; i < stems; i++) grow((r() - 0.5) * 0.3, 0, 0, (i - (stems - 1) / 2) * 0.35 + (r() - 0.5) * 0.2, h * 0.38, 4)
     // the tangle as a whole: not drawn, but it casts a dappled shadow, light through the twigs
-    parts.push({ ...blob(0, h * 0.62, h * 0.38, h * 0.3, "t"), ghost: true, dapple: 0.55 })
+    parts.push({ ...clump(0, h * 0.62, h * 0.38, h * 0.3, "t"), ghost: true, dapple: 0.55 })
     return { parts, height: h, foot: [h * 0.34, h * 0.24], tuft: [h * 0.55, h * 0.42, h * 0.3], twigs: true }
   },
   // juazeiro: green through the drought, a short trunk forking under a heavy round crown
@@ -288,15 +288,15 @@ const BUILD = {
     for (const sd of [-1, 1]) parts.push(stick(0.1, h * 0.42, sd * 1.2, h * 0.64, 0.08, "t"))
     for (let i = 0; i < 9; i++) {
       const a = (i / 9) * Math.PI * 2, rx = 1 + r() * 0.8
-      parts.push(blob(Math.cos(a) * 1.7 * (0.6 + r() * 0.4), h * 0.7 + Math.sin(a) * 0.75, rx, rx * 0.72, "Q", (r() - 0.5) * 1.5))
+      parts.push(clump(Math.cos(a) * 1.7 * (0.6 + r() * 0.4), h * 0.7 + Math.sin(a) * 0.75, rx, rx * 0.72, "Q", (r() - 0.5) * 1.5))
     }
     return { parts, height: h, foot: [1.2, 0.9], ramp: "qQrR", leaves: true }
   },
   // granite boulders, one or two together; now and then a long low lajedo
   rock(p) {
     const slab = p.v > 0.92, wd = slab ? 4 + p.v * 3 : 0.4 + p.v * p.v * 2.6, ht = slab ? 0.5 : wd * 0.6
-    const parts = [blob(0, ht * 0.45, wd / 2, ht / 2, "X")]
-    if (!slab && p.v > 0.45) parts.push(blob(wd * 0.45, ht * 0.3, wd * 0.28, ht * 0.3, "X", -0.2))
+    const parts = [clump(0, ht * 0.45, wd / 2, ht / 2, "X")]
+    if (!slab && p.v > 0.45) parts.push(clump(wd * 0.45, ht * 0.3, wd * 0.28, ht * 0.3, "X", -0.2))
     return { parts, height: ht, foot: [wd * 0.6, wd * 0.4], ramp: "xXVR", crack: wd > 1.2 }
   },
   // a tuft of dry grass: curved blades, darker at the foot, their tips catching the sun

@@ -253,7 +253,7 @@ function paving(c) {
 // blobs (crowns, heads, wheels), boxes (benches, hedges), cones (a torso, a skirt; `wrap` adds rings
 // it has to go round, a skirt round the knees) and flat polygons. solids() draws them far to near,
 // shadows() sweeps the same shapes onto the ground away from the sun, so each shadow has its shape.
-const { stick, blob, box: solidBox, cone } = solid
+const { stick, blob: solidBlob, box: solidBox, cone } = solid
 // the sun for both: which faces of a box it lights, which way and how long the shadows fall
 const SUN = { from: SUN_FROM, up: 55 }
 // a box's faces the eye can see; a face turned to the sun is lit
@@ -482,7 +482,7 @@ function tree(x, z, { tall = 7, crown = 2.6, ipe = false, seed = 1, limbs = 4 } 
   const t = grow(seed, opts), f = crownLeaves(seed, t, opts), body = { ...t, ...f }
   const shapes = [...t.wood.map((w) => stick([x + w.a[0], z + w.a[1], w.a[2]], [x + w.b[0], z + w.b[1], w.b[2]], (w.r0 + w.r1) / 2, "m")),
     ...t.trunk.line.slice(1).map((b, i) => stick([x + t.trunk.line[i][0], z + t.trunk.line[i][1], t.trunk.line[i][2]], [x + b[0], z + b[1], b[2]], t.trunk.r, "m")),
-    ...f.leaves.map((q) => blob([x + q.p[0], z + q.p[1], q.p[2]], q.size / 2, q.size / 2, "p", { ghost: true }))]
+    ...f.leaves.map((q) => solidBlob([x + q.p[0], z + q.p[1], q.p[2]], q.size / 2, q.size / 2, "p", { ghost: true }))]
   const bare = BARE.find(([bx, bz]) => bx === x && bz === z), ring = bare ? bare[2] * 0.95 : (0.15 + tall * 0.02) * 3
   // tall grass and weeds where the mower doesn't go: against the trunk and at the ends of the roots,
   // on the side toward us; they sway (see sway())
@@ -545,7 +545,7 @@ function streetLamp(x, z) {
     cone(p(0.58), 0.075, p(0.64), 0.075, "0", { top: 1 }), cone(p(2.3), 0.065, p(2.36), 0.065, "0", { top: 1 }),
     cone(p(3.1), 0.03, p(3.24), 0.12, "4"), cone(p(3.24), 0.12, p(3.7), 0.19, "2", { top: 1 }),
     stick(pane(0, 0.12, 3.24), pane(0, 0.19, 3.7), 0.01, "4", { top: 2, noShadow: true }),
-    cone(p(3.68), 0.25, p(3.86), 0.05, "4", { top: 2 }), blob(p(3.92), 0.03, 0.05, "4", { top: 3 }),
+    cone(p(3.68), 0.25, p(3.86), 0.05, "4", { top: 2 }), solidBlob(p(3.92), 0.03, 0.05, "4", { top: 3 }),
   ] }
 }
 const bin = (x, z) => ({ d: ahead(x, z), shapes: [stick([x, z, 0], [x, z, 0.8], 0.22, "V"), stick([x, z, 0.8], [x, z, 0.86], 0.24, "W")], fringe: around(x, z, 0.26, 7) })
@@ -631,7 +631,7 @@ function curb() {
 // the ice-cream cart: a white box on two wheels with a push bar, a striped umbrella seen from under
 function cart(x, z) {
   const sh = [solidBox([x, z, x + 1.2, z + 0.7, 0.35, 1.05], { top: "2", lit: "1", shade: "2" }), solidBox([x - 0.01, z - 0.01, x + 1.21, z + 0.71, 0.75, 0.86], { top: "w", lit: "w", shade: "v" }, { top: 1 })]
-  for (const px of [x + 0.2, x + 1.0]) sh.push(blob([px, z - 0.04, 0.2], 0.06, 0.2, "0", { top: 2 }), blob([px, z - 0.05, 0.2], 0.025, 0.05, "3", { top: 3 }))
+  for (const px of [x + 0.2, x + 1.0]) sh.push(solidBlob([px, z - 0.04, 0.2], 0.06, 0.2, "0", { top: 2 }), solidBlob([px, z - 0.05, 0.2], 0.025, 0.05, "3", { top: 3 }))
   sh.push(stick([x + 1.2, z + 0.15, 0.9], [x + 1.55, z + 0.15, 1.0], 0.02, "3"), stick([x + 1.2, z + 0.55, 0.9], [x + 1.55, z + 0.55, 1.0], 0.02, "3"), stick([x + 1.55, z + 0.15, 1.0], [x + 1.55, z + 0.55, 1.0], 0.025, "0"))
   sh.push(stick([x + 0.6, z + 0.35, 1.05], [x + 0.6, z + 0.35, 2.25], 0.02, "3"))
   sh.push({ umbrella: [x + 0.6, z + 0.35, 2.0, 0.95, 2.3] })
@@ -682,7 +682,7 @@ function person(b, { x, z, heading: [hx, hz], phase, gait, look, hat, tail, wave
     const shoulder = w3(g.lean, sd * b.shoulder, top), elbow = w3(g.lean + Math.sin(swing) * b.arm, sd * (b.shoulder + 0.02), top - Math.cos(swing) * b.arm)
     const hand = w3(g.lean + Math.sin(swing) * b.arm + Math.sin(swing + bend) * b.fore, sd * (b.shoulder + 0.03), top - Math.cos(swing) * b.arm - Math.cos(swing + bend) * b.fore)
     const cuff = lerp3(shoulder, elbow, 0.55)
-    sh.push(stick(shoulder, cuff, b.limb * 1.2, look.shirt), stick(cuff, elbow, b.limb, look.skin), stick(elbow, hand, b.limb * 0.9, look.skin), blob(hand, b.limb * 1.15, b.limb * 1.15, look.skin))
+    sh.push(stick(shoulder, cuff, b.limb * 1.2, look.shirt), stick(cuff, elbow, b.limb, look.skin), stick(elbow, hand, b.limb * 0.9, look.skin), solidBlob(hand, b.limb * 1.15, b.limb * 1.15, look.skin))
     if (look.cuffs) sh.push(stick(lerp3(shoulder, elbow, 0.45), cuff, b.limb * 1.25, look.cuffs, { top: 1, ...fine }))
     if (sd > 0) sh.hand = hand
   }
@@ -709,20 +709,20 @@ function person(b, { x, z, heading: [hx, hz], phase, gait, look, hat, tail, wave
       stick(w3(g.lean - 0.02, -b.shoulder * 0.8, top - 0.01), w3(0.01, -(b.hipw + 0.13), hipU + 0.08), 0.012, bag.shade, { top: 2 }))
   }
   const head = w3(g.lean * 1.2, 0, top + b.neck), back = (k) => w3(g.lean * 1.2 - k * b.head, 0, top + b.neck + 0.35 * b.head)
-  sh.push(stick(w3(g.lean, 0, top - 0.02), head, b.limb * 0.9, look.skin), blob(head, b.head, b.head * 1.08, look.skin, { top: 2 }),
-    blob(back(0.35), b.head * (look.curls ? 1.12 : 0.95), b.head * (look.curls ? 0.95 : 0.8), look.hair, { top: 3 }))
-  if (look.fringe) sh.push(blob(w3(g.lean * 1.2 + b.head * 0.55, 0, top + b.neck + b.head * 0.6), b.head * 0.7, b.head * 0.3, look.hair, { top: 4, ...fine }))
+  sh.push(stick(w3(g.lean, 0, top - 0.02), head, b.limb * 0.9, look.skin), solidBlob(head, b.head, b.head * 1.08, look.skin, { top: 2 }),
+    solidBlob(back(0.35), b.head * (look.curls ? 1.12 : 0.95), b.head * (look.curls ? 0.95 : 0.8), look.hair, { top: 3 }))
+  if (look.fringe) sh.push(solidBlob(w3(g.lean * 1.2 + b.head * 0.55, 0, top + b.neck + b.head * 0.6), b.head * 0.7, b.head * 0.3, look.hair, { top: 4, ...fine }))
   // the face, if it's toward us and big enough: eyes, a mouth open laughing; a moustache
   if (b.head * px >= 2.4) for (const sd of [-1, 1]) {
     const e = w3(g.lean * 1.2 + b.head * 0.88, sd * b.head * 0.42, top + b.neck - b.head * 0.05)
-    if (facing(e[0], e[1], e[0] - head[0], e[1] - head[1])) sh.push(blob(e, 0.003, 0.003, look.eyes ?? "0", { top: 5, ...fine }))
+    if (facing(e[0], e[1], e[0] - head[0], e[1] - head[1])) sh.push(solidBlob(e, 0.003, 0.003, look.eyes ?? "0", { top: 5, ...fine }))
   }
-  if (look.mouth && b.head * px >= 2.4 && facing(head[0], head[1], hx, hz)) sh.push(blob(w3(g.lean * 1.2 + b.head * 0.9, 0, top + b.neck - b.head * 0.5), 0.003, 0.003, look.mouth, { top: 5, ...fine }))
-  if (look.moustache && facing(head[0], head[1], hx, hz)) sh.push(blob(w3(g.lean * 1.2 + b.head * 0.95, 0, top + b.neck - b.head * 0.42), b.head * 0.4, b.head * 0.13, look.moustache, { top: 5, ...fine }))
+  if (look.mouth && b.head * px >= 2.4 && facing(head[0], head[1], hx, hz)) sh.push(solidBlob(w3(g.lean * 1.2 + b.head * 0.9, 0, top + b.neck - b.head * 0.5), 0.003, 0.003, look.mouth, { top: 5, ...fine }))
+  if (look.moustache && facing(head[0], head[1], hx, hz)) sh.push(solidBlob(w3(g.lean * 1.2 + b.head * 0.95, 0, top + b.neck - b.head * 0.42), b.head * 0.4, b.head * 0.13, look.moustache, { top: 5, ...fine }))
   if (tail) sh.push(stick(back(0.8), w3(g.lean * 1.2 - b.head * 1.6, Math.sin(th * 2) * 0.04, top + b.neck - 0.12), 0.035, look.hair))
-  if (hat) sh.push(blob(w3(g.lean * 1.2, 0, top + b.neck + b.head * 0.7), b.head * 2.1, b.head * 0.35, look.hat, { top: 4 }), blob(w3(g.lean * 1.2, 0, top + b.neck + b.head * 1.1), b.head * 1.05, b.head * 0.55, look.hat, { top: 5 }))
-  if (hat && look.band) sh.push(blob(w3(g.lean * 1.2, 0, top + b.neck + b.head * 0.88), b.head * 1.1, b.head * 0.17, look.band, { top: 6, ...fine }))
-  if (look.bell && wave) sh.push(blob(sh.hand, 0.035, 0.045, look.bell, { top: 6, ...fine }))
+  if (hat) sh.push(solidBlob(w3(g.lean * 1.2, 0, top + b.neck + b.head * 0.7), b.head * 2.1, b.head * 0.35, look.hat, { top: 4 }), solidBlob(w3(g.lean * 1.2, 0, top + b.neck + b.head * 1.1), b.head * 1.05, b.head * 0.55, look.hat, { top: 5 }))
+  if (hat && look.band) sh.push(solidBlob(w3(g.lean * 1.2, 0, top + b.neck + b.head * 0.88), b.head * 1.1, b.head * 0.17, look.band, { top: 6, ...fine }))
+  if (look.bell && wave) sh.push(solidBlob(sh.hand, 0.035, 0.045, look.bell, { top: 6, ...fine }))
   return sh
 }
 // the dog, trotting: diagonal legs together, the tail up and wagging; white paws, a collar, an eye
@@ -733,14 +733,14 @@ function dog({ x, z, heading: [hx, hz], phase }) {
     sh.push(stick(w3(f, sd * 0.08, 0.4), knee, 0.045, f < 0 ? "$" : "%"), stick(knee, paw, 0.035, "%"), stick(lerp3(knee, paw, 0.7), paw, 0.036, "+", { top: 1, ...fine }))
   }
   const bob = 0.015 * Math.cos(th * 2), muzzle = w3(0.62, 0, 0.6 + bob)
-  sh.push(stick(w3(-0.3, 0, 0.44 + bob), w3(0.24, 0, 0.47 + bob), 0.11, "%"), blob(w3(0.24, 0, 0.42 + bob), 0.12, 0.13, "+"),
-    stick(w3(0.26, 0, 0.5 + bob), w3(0.42, 0, 0.64 + bob), 0.06, "%"), blob(w3(0.45, 0, 0.66 + bob), 0.1, 0.09, "%", { top: 2 }),
-    stick(w3(0.5, 0, 0.64 + bob), muzzle, 0.045, "+", { top: 3 }), blob(muzzle, 0.025, 0.022, "0", { top: 4, ...fine }),
+  sh.push(stick(w3(-0.3, 0, 0.44 + bob), w3(0.24, 0, 0.47 + bob), 0.11, "%"), solidBlob(w3(0.24, 0, 0.42 + bob), 0.12, 0.13, "+"),
+    stick(w3(0.26, 0, 0.5 + bob), w3(0.42, 0, 0.64 + bob), 0.06, "%"), solidBlob(w3(0.45, 0, 0.66 + bob), 0.1, 0.09, "%", { top: 2 }),
+    stick(w3(0.5, 0, 0.64 + bob), muzzle, 0.045, "+", { top: 3 }), solidBlob(muzzle, 0.025, 0.022, "0", { top: 4, ...fine }),
     stick(w3(0.3, 0, 0.53 + bob), w3(0.34, 0, 0.58 + bob), 0.068, "!", { top: 1, ...fine }))
   for (const sd of [-1, 1]) {
     sh.push(stick(w3(0.42, sd * 0.06, 0.72 + bob), w3(0.4, sd * 0.08, 0.82 + bob), 0.025, "$", { top: 3 }))
     const e = w3(0.51, sd * 0.06, 0.69 + bob)
-    if (facing(e[0], e[1], sd * hz + hx * 0.5, -sd * hx + hz * 0.5)) sh.push(blob(e, 0.003, 0.003, "0", { top: 5, ...fine }))
+    if (facing(e[0], e[1], sd * hz + hx * 0.5, -sd * hx + hz * 0.5)) sh.push(solidBlob(e, 0.003, 0.003, "0", { top: 5, ...fine }))
   }
   sh.push(stick(w3(-0.3, 0, 0.5 + bob), w3(-0.42, 0.06 * Math.sin(th * 4), 0.74 + bob), 0.03, "%"))
   sh.collar = w3(0.36, 0, 0.6 + bob)
@@ -782,7 +782,7 @@ function figures(frame) {
     const peck = (frame + off) % 14 < 4, hx = Math.cos(dir), hz = Math.sin(dir), w3 = (f, r, u) => [px + f * hx + r * hz, pz + f * hz - r * hx, u]
     const [sx, sy] = at(px, pz), big = pxm(px, pz) > 35
     out.push({ d: ahead(px, pz), sprite: (peck ? "_pigeon_peck" : "_pigeon") + (big ? "" : "_s"), x: sx, y: sy + 1, flip: at(px + hx, pz + hz)[0] < sx,
-      shapes: [blob(w3(0, 0, 0.12), 0.11, 0.07, "3"), blob(peck ? w3(0.14, 0, 0.05) : w3(0.1, 0, 0.22), 0.045, 0.045, "4")] })
+      shapes: [solidBlob(w3(0, 0, 0.12), 0.11, 0.07, "3"), solidBlob(peck ? w3(0.14, 0, 0.05) : w3(0.1, 0, 0.22), 0.045, 0.045, "4")] })
   }
   // the vendor by his cart, ringing his bell now and then
   const ring = frame % 60 < 8 ? Math.abs(Math.sin((frame % 60) * 1.2)) * 1.2 : 0
@@ -799,7 +799,7 @@ function figures(frame) {
     sw.push(stick([sx + sd, hip[1], hip[2]], k, 0.055, "!"), stick(k, foot, 0.045, "5"), stick(foot, [foot[0], foot[1] - 0.08, foot[2]], 0.04, "U"))
   }
   const sho = [sx, hip[1] + Math.sin(ang) * 0.1 + 0.08, hip[2] + 0.36], headc = [sx, sho[1] + 0.05, sho[2] + 0.2]
-  sw.push(stick(hip, sho, 0.1, "!"), blob(headc, 0.115, 0.125, "5", { top: 2 }), blob([sx, headc[1] + 0.04, headc[2] + 0.04], 0.11, 0.09, "8", { top: 3 }))
+  sw.push(stick(hip, sho, 0.1, "!"), solidBlob(headc, 0.115, 0.125, "5", { top: 2 }), solidBlob([sx, headc[1] + 0.04, headc[2] + 0.04], 0.11, 0.09, "8", { top: 3 }))
   for (const sd of [-1, 1]) sw.push(stick([sx + sd * 0.12, sho[1], sho[2] - 0.02], [sx + sd * 0.2, (sho[1] + seat[1]) / 2 + 0.02, sho[2] + 0.12], 0.035, "5"))
   out.push({ d: ahead(sx, seat[1]) - 0.01, name: "swinger", shapes: sw })
   return out

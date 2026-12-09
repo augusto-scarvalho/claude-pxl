@@ -67,10 +67,10 @@ const MOSS = [[14, 54, 30, 12], [26, 154, 32, 12], [84, 72, 52, 3], [238, 152, 1
 // leaves them: against the path's north curb, at the feet of the lanterns, the torii and the basin, by
 // the hall's step; thin on the path ahead of her (east), none where she has swept
 // (full over its inner half, thinning out to its rim)
-const blob = (cx, cy, rx, ry, a) => (x, y) => a * Math.max(0, Math.min(1, 1.8 * (1 - Math.hypot((x - cx) / rx, (y - cy) / ry))))
-const UNDER = [[14, 58, 30, 14, 0.75, "eRr"], [236, 152, 24, 9, 0.7, "ouU"], [190, 85, 34, 13, 1, "gGY"]].map(([x, y, rx, ry, a, ramp]) => [blob(x, y, rx, ry, a), ramp])
+const leafPatch = (cx, cy, rx, ry, a) => (x, y) => a * Math.max(0, Math.min(1, 1.8 * (1 - Math.hypot((x - cx) / rx, (y - cy) / ry))))
+const UNDER = [[14, 58, 30, 14, 0.75, "eRr"], [236, 152, 24, 9, 0.7, "ouU"], [190, 85, 34, 13, 1, "gGY"]].map(([x, y, rx, ry, a, ramp]) => [leafPatch(x, y, rx, ry, a), ramp])
 const WIND = [[150, 100, 44, 3, 0.9], [138, 95, 7, 3, 1], [166, 95, 7, 3, 1], [165, 158, 6, 3, 1], [212, 158, 6, 3, 1], [106, 100, 6, 4, 0.8], [151, 117, 5, 3, 1],
-  [98, 80, 8, 3, 0.8], [129, 151, 6, 3, 0.9], [152, 116, 32, 12, 0.25]].map((b) => blob(...b))
+  [98, 80, 8, 3, 0.8], [129, 151, 6, 3, 0.9], [152, 116, 32, 12, 0.25]].map((b) => leafPatch(...b))
 const density = (x, y) => Math.max(...UNDER.map(([f]) => f(x, y)), ...WIND.map((f) => f(x, y))) * (x < 104 && y >= 103 && y < 127 ? 0 : 1)
 // where they lie thick, a second layer of them filling the gaps: a pile
 const piled = (x, y) => Math.max(0, density(x, y) - 0.5) * 2

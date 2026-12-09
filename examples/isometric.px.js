@@ -40,7 +40,7 @@ const block = (top, rim, left, right, y0 = 0, lip = [left, right]) => (c) => {
 // heights do: map cell -> screen position of its block at stack level z. Columns run down-right, rows
 // down-left, each level lifts the block by its 8px side.
 const OX = 112, OY = 24
-const iso = (col, row, z) => [OX + (col - row) * 16, OY + (col + row) * 8 - z * 8]
+const isoAt = (col, row, z) => [OX + (col - row) * 16, OY + (col + row) * 8 - z * 8]
 
 // ---------------------------------------------------------------- blocks
 sprite("dirt", { w: 32, h: 24 }, block("u", "U", "d", "D"))
@@ -138,14 +138,14 @@ scene("island", { w: 256, h: 168, bg: "o" }, (c) => {
       if (col < 0 || col > 7) continue
       const t = TYPES[ground[row][col]]
       for (let z = 0; z < t.h; z++) {
-        const [x, y] = iso(col, row, z)
+        const [x, y] = isoAt(col, row, z)
         c.stamp(z === t.h - 1 ? t.top : t.under, x, y)
       }
       const p = PROP[props[row][col]]
       // The prop map is drawn apart from the terrain: fail loudly instead of floating a rock on water.
       if (p && t.top === "water") throw new Error(`${p} at row ${row}, col ${col} would stand in water`)
       if (p) {
-        const [x, y] = iso(col, row, t.h - 1)
+        const [x, y] = isoAt(col, row, t.h - 1)
         c.stamp(p, x + 16, y + 9)
       }
     }
