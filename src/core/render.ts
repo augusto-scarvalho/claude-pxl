@@ -233,6 +233,8 @@ export interface FrameTag {
   from: number;
   to: number;
   direction?: "forward" | "reverse" | "pingpong";
+  /** Aseprite repeat count ("1" for one-shot `loop: false` anims). */
+  repeat?: string;
 }
 
 /**

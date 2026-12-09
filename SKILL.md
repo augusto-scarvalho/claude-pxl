@@ -11,6 +11,8 @@ every command and flag.
 
 ## Workflow
 
+If `LOCAL.md` exists in this skill's directory, read it first for host-specific setup.
+
 1. Reuse first: browse `PXL lib` or the closest example ([below](#examples)). Map large files with
    `PXL list <file> --own --find <words>` and read only needed line ranges. Reference inputs: `PXL shot`
    or `PXL study` reads images, GIFs, video (JPEG/WebP/video need ffmpeg), PNG frame folders (`--px 1`),
@@ -124,7 +126,7 @@ One line per area; `PXL help <name>` prints full details for any op or option.
   `scroll()`, `clouds()`, `plume()`, `c.cross()` loop seamlessly; `tween()` keys poses; `route()` walks paths.
 - **Existing art**: `sprite("x", { png, normals, area, shrink, palettize })`, `anim(..., { png, frames })`, `rampmap`.
 - **Out**: `sheet()` (+ JSON with tags, `cell`, `format`, `scale`, `slots`, `normalSuffix`/`emitSuffix`),
-  GIFs, Tiled `.tmj`, `build --aseprite`, `build --share 4`.
+  GIFs, Tiled `.tmj`, `build --aseprite`, `build --godot`, `build --share 4`.
 - **Light**: `shade:`/`light:` layers, `cast` shadows (`of` a layer; `"sun"`, `shadow: "ellipse"`/`blob`),
   `relight`/`plate()`, `glow`, `lighting()` ([lighting.md](lighting.md)).
 - **Text**: built-in 3×5 `text()`, or `include` `lib/ui/font5x7.px.js` for `{ font: "5x7" }`; `bubble()`.

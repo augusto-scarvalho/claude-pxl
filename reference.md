@@ -1320,10 +1320,14 @@ A heading's sprite `n` or `e` shares the suffix (`car_n.png`, its normal map `ca
 glob `*_n.png` also matches north sprites. A map that would be another asset's own file (an asset
 `x` with normals beside an asset `x_n`) fails the build, naming both.
 
-Godot 4: the art and `_n.png` make a `CanvasTexture` (its `normal_texture`), so `PointLight2D` and
-`DirectionalLight2D` light the sprite by it; `_e.png` goes to a `CanvasItem` shader as a texture
-uniform that mixes the lit color back to the art's own by its red (and pushes it past 1 for a
-`WorldEnvironment` glow to bloom, with HDR 2D on). Unity (URP 2D): `_n.png` is the sprite's `_NormalMap` secondary
+Godot 4: `build --godot` writes a Godot 4 `SpriteFrames` resource (`<name>.tres`) beside every anim
+strip and sheet (one animation per frame tag with per-frame durations, `speed` in FPS, `reverse` /
+`pingpong` expansion, `loop: false` on one-shot anims, and one-frame entries for still sprites),
+plus `_preview/.gdignore` so Godot ignores previews. When `<name>_n.png` exists, the `.tres`
+automatically wraps diffuse + normal maps into a `CanvasTexture` (`texture_filter = 1` Nearest), so
+`AnimatedSprite2D` reacts to `PointLight2D` and `DirectionalLight2D` out of the box; `_e.png` goes to
+a `CanvasItem` shader as a texture uniform that mixes the lit color back to the art's own by its red
+(and pushes it past 1 for a `WorldEnvironment` glow to bloom, with HDR 2D on). Unity (URP 2D): `_n.png` is the sprite's `_NormalMap` secondary
 texture (in the Sprite Editor; the default Sprite-Lit shader reads it for lights with normal maps on);
 `_e.png` another secondary texture (`_EmissionTex`, say) that a Shader Graph of your own adds after
 the 2D light, the art's color times its red, which the URP Bloom then picks up.
@@ -1345,7 +1349,8 @@ back, and the next `--aseprite` build writes over it, so copy it out of `out/` b
 (`build` and `serve` without the flag leave it alone.)
 
 `serve` opens a live viewer that rebuilds on save, follows the asset you edited and replays its
-painting steps (each top-level op, layer and post-processing step, with its file:line). It also
+painting steps (each top-level op, layer and post-processing step, with its file:line). Pass
+`--host 0.0.0.0` to listen on the local network (default `127.0.0.1`). It also
 writes the same outputs as `build`, except a long loop's (frames x width x height past 16 million:
 a 1920x1080 scene of more than 8 frames): the page fetches its frames one at a time as it plays them,
 each built when asked (a second or two an HD frame), so it plays at that pace; `pxl build --only`

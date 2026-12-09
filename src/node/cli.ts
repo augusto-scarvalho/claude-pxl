@@ -65,7 +65,7 @@ const USAGE = `pxl — pixel-art DSL
       its own height at the px a meter; in the genre's tones and ink; a cell alone (side, topdown at 45 degrees, iso, hd2d):
       3 tones at 16-32 px. Built to out/_draft/ (or DIR): the ✎ draft to clean by hand, or ◐ to look
       at. A 2D entry is redrawn simpler at a new density, never drafted.
-  pxl build <art.px.js> [--out DIR] [--only a,b] [--all] [--scale N] [--share N [--bg #hex]] [--no-preview] [--aseprite] [--list] [--every N] [--profile] [--world] [--gpu] [--gpu-adapter NAME] [--quiet | -q]
+  pxl build <art.px.js> [--out DIR] [--only a,b] [--all] [--scale N] [--share N [--bg #hex]] [--no-preview] [--aseprite] [--godot] [--list] [--every N] [--profile] [--world] [--gpu] [--gpu-adapter NAME] [--quiet | -q]
       Build PNGs (out/sprites, out/scenes, out/anims strips + JSON + GIF, sheets + JSON) and
       previews (out/_preview; animated assets also get a .gif): the file's own assets, sheets and
       scenes (what they use from its includes drawn in them); what an included file defines only
@@ -79,14 +79,15 @@ const USAGE = `pxl — pixel-art DSL
       --every N: preview GIFs keep one frame in N (a long loop's runs to many MB).
       --aseprite also writes each asset as <name>.aseprite (layers, frames, tag, palette) to keep
       editing in Aseprite; pxl never reads it back and the next --aseprite build overwrites it, so
-      copy it out of out/. --profile: where the time went, read off the CPU profiler: the slowest
+      copy it out of out/. --godot also writes a Godot 4 SpriteFrames (.tres) beside every anim strip
+      and sheet (wiring CanvasTexture normal maps when _n.png exists) plus _preview/.gdignore. --profile: where the time went, read off the CPU profiler: the slowest
       assets, the most memory held, then the functions that spent the most time themselves, in the
       art file (what to make faster: work done again every frame, a noise called millions of times)
       and in pxl, the slowest files written (bytes and ms), and the traced fields marched again at every build, not kept: a function in them
       not pure(). --world: a scene with a camera as its whole world, the camera's box on it (a
       magenta line) each frame.
-  pxl serve <art.px.js> [--port 4321] [--out DIR | --no-out] [--no-preview] [--gpu] [--gpu-adapter NAME]
-      Live viewer: rebuilds on save and replays each asset's painting steps (with --gpu, keeps GPU context warm across reloads).
+  pxl serve <art.px.js> [--port 4321] [--host 127.0.0.1] [--out DIR | --no-out] [--no-preview] [--gpu] [--gpu-adapter NAME]
+      Live viewer: rebuilds on save and replays each asset's painting steps (--host 0.0.0.0 listens on LAN; with --gpu, keeps GPU context warm across reloads).
   pxl ascii <art.px.js> <name...> [--frame N] [--trim] [--anchor] [--parts] [--at x,y,w,h]
       Print one or more assets as palette keys with x/y rulers (multiple names separated by === name ===; anims: every frame; --frame N: that one); a color
       the palette hasn't (a swap's) as the key the swap gave it, else a free one, said under the grid.
@@ -288,8 +289,10 @@ interface Args {
   share?: number;
   preview?: boolean;
   aseprite?: boolean;
+  godot?: boolean;
   profile?: boolean;
   port?: number;
+  host?: string;
   at?: number[];
   /** Every --at given (shot: a column each). */
   ats: number[][];
@@ -375,8 +378,10 @@ function parse(argv: string[]): Args {
       a.share = n;
     }
     else if (v === "--port") a.port = Number(val());
+    else if (v === "--host") a.host = val();
     else if (v === "--no-preview") a.preview = false;
     else if (v === "--aseprite") a.aseprite = true;
+    else if (v === "--godot") a.godot = true;
     else if (v === "--sheet") a.sheet = true;
     else if (v === "--shrink") a.shrink = Number(val());
     else if (v === "--offset") {
@@ -554,7 +559,7 @@ export async function main(argv: string[]): Promise<number> {
   try {
     switch (a.cmd) {
       case "build": {
-        const build = () => { const p = loadProject(file, { wholeWorld: a.world }); startWorkers(p, file, { wholeWorld: a.world }, "build"); return { p, r: writeOutputs(p, outDir, { only: a.only, all: a.all, preview: a.preview, scale: a.scale, aseprite: a.aseprite, every: a.every, share: a.share, shareBg: a.bg }) }; };
+        const build = () => { const p = loadProject(file, { wholeWorld: a.world }); startWorkers(p, file, { wholeWorld: a.world }, "build"); return { p, r: writeOutputs(p, outDir, { only: a.only, all: a.all, preview: a.preview, scale: a.scale, aseprite: a.aseprite, godot: a.godot, every: a.every, share: a.share, shareBg: a.bg }) }; };
         let report = "";
         const { p, r } = a.profile ? await profiled(build).then(({ result, profile, left }) => { report = profileReport(profile, [file, ...result.p.files], result.r.times, left, result.p.offWhy, result.p.made, 10, result.r.fileWrites); return result; }) : build();
         for (const l of p.logsOut) console.log(`log: ${l}`);
@@ -1378,7 +1383,7 @@ export async function main(argv: string[]): Promise<number> {
         return 0;
       }
       case "serve": {
-        const s = await serve(file, { port: a.port, out: a.out === false ? false : outDir, preview: a.preview });
+        const s = await serve(file, { port: a.port, host: a.host, out: a.out === false ? false : outDir, preview: a.preview });
         const gpuNote = isGpuActive() ? `; GPU: ${gpuStats.adapter} (${gpuStats.backend}), warm across reloads` : "";
         console.log(`pxl live viewer: ${s.url}  (watching ${file}${gpuNote}; Ctrl+C to stop)`);
         return await new Promise<number>(() => {});

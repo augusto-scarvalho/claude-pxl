@@ -8,6 +8,7 @@ import { TRANSPARENT, toHex } from "../core/color.ts";
 import type { Project } from "../core/project.ts";
 import type { SheetDef } from "../core/model.ts";
 import { type FrameTag, type SheetFrame, checker, onionSheet, packSheet, playAll, preview, previewScale, sheetJson, tiled } from "../core/render.ts";
+import { spriteFramesTres } from "../core/godot.ts";
 import { emitImage, glows, normalImage } from "../core/normals.ts";
 import { tiledMap } from "../core/tiled.ts";
 import { encodeAseprite } from "./aseprite.ts";
@@ -29,6 +30,8 @@ export interface OutputOptions {
   scale?: number;
   /** Also write each asset as an .aseprite file (layers, frames, tag, palette). */
   aseprite?: boolean;
+  /** Also write Godot 4 SpriteFrames (.tres) beside every anim strip and sheet, plus _preview/.gdignore. */
+  godot?: boolean;
   /** Preview GIFs keep one frame in this many, each lasting as long (long loops; default 1). */
   every?: number;
   /** Also write out/share/<name>.png (and .gif when it moves) at this whole scale: no checker, no grid, clear kept (or matted onto `shareBg`), to post. */
@@ -129,7 +132,8 @@ export function packedSheet(p: Project, s: SheetDef): { items: { name: string; i
     const outName = rename?.[name] ?? (s.ns && name.startsWith(s.ns) ? rename?.[name.slice(s.ns.length)] : undefined) ?? name;
     const fr = p.drawn(name);
     if (!fr.length) { items.push({ name: outName, img: mapImg(p.image(name)) }); continue; }
-    tags.push({ name: outName, from: items.length, to: items.length + fr.length - 1, direction: p.direction(name) });
+    const loopFalse = p.assets.get(name)?.opts.loop === false;
+    tags.push({ name: outName, from: items.length, to: items.length + fr.length - 1, direction: p.direction(name), ...(loopFalse ? { repeat: "1" } : {}) });
     fr.forEach((f, i) => items.push({ name: `${outName}_${i}`, img: mapImg(f.img), ms: f.ms }));
   }
   if (!items.length) throw new PxError("sheet is empty (no entries matched)");
@@ -212,6 +216,7 @@ export function writeOutputs(p: Project, out: string, opts: OutputOptions = {}):
         errors.push(new PxError(`unknown asset or sheet '${n}'${didYouMean(n, [...p.order, ...sheetNames])}`));
 
   const want = new Set(opts.only ?? written(p, opts.all)), left = opts.only ? 0 : written(p, true).filter((n) => !want.has(n)).length;
+  if (opts.godot && opts.preview !== false) write(join(out, "_preview", ".gdignore"), "");
   const prev = (name: string, img: Img): string => {
     if (opts.preview === false) return "";
     const s = opts.scale ?? previewScale(img);
@@ -270,9 +275,21 @@ export function writeOutputs(p: Project, out: string, opts: OutputOptions = {}):
         const drawn = p.drawn(n);
         const { sheet, frames: fr } = packSheet(drawn.map((f, i) => ({ name: `${n}_${i}`, img: f.img, ms: f.ms })), drawn.length);
         writePng(join(out, dir, n + ".png"), sheet);
-        write(join(out, dir, n + ".json"), sheetJson(n + ".png", sheet, fr, [{ name: n, from: 0, to: fr.length - 1, direction: p.direction(n) }]));
-        if (drawn.some((f) => f.img.norm)) writeMap(def.kind, n, dir, "_n", "normal", () => packSheet(drawn.map((f) => ({ name: "", img: normalImage(f.img) })), drawn.length).sheet, def.loc); // laid out as the art
-        if (drawn.some((f) => glows(f.img))) writeMap(def.kind, n, dir, "_e", "emission", () => packSheet(drawn.map((f) => ({ name: "", img: emitImage(f.img) })), drawn.length).sheet, def.loc);
+        const animNorm = drawn.some((f) => f.img.norm) && writeMap(def.kind, n, dir, "_n", "normal", () => packSheet(drawn.map((f) => ({ name: "", img: normalImage(f.img) })), drawn.length).sheet, def.loc); // laid out as the art
+        const animEmit = drawn.some((f) => glows(f.img)) && writeMap(def.kind, n, dir, "_e", "emission", () => packSheet(drawn.map((f) => ({ name: "", img: emitImage(f.img) })), drawn.length).sheet, def.loc);
+        const animJson = sheetJson(
+          n + ".png",
+          sheet,
+          fr,
+          [{ name: n, from: 0, to: fr.length - 1, direction: p.direction(n), ...(def.opts.loop === false ? { repeat: "1" } : {}) }],
+          {},
+          { ...(animNorm ? { normalMap: `${n}_n.png` } : {}), ...(animEmit ? { emissionMap: `${n}_e.png` } : {}) },
+        );
+        write(join(out, dir, n + ".json"), animJson);
+        if (opts.godot) {
+          write(join(out, dir, n + ".tres"), spriteFramesTres(animJson));
+          info += ` + ${n}.tres`;
+        }
         // previews show reference layers (guides) over each frame, like still assets do
         shown = packSheet(frames.map((f) => ({ name: "", img: f.guide ?? f.img })), frames.length, 1).sheet;
       } else {
@@ -400,11 +417,17 @@ export function writeOutputs(p: Project, out: string, opts: OutputOptions = {}):
       const cs = s.slots && [...new Set(sheet.data)].filter((c) => c !== TRANSPARENT);
       const pals = cs && { palette: cs.map(toHex), slots: Object.fromEntries(s.slots!.map(([n, m]) => [n, cs.map((c) => toHex(m.get(c) ?? c))])) };
       const more = { ...(pals ?? {}), ...(s.opts.meta ?? {}) };
-      write(join(out, s.name + ".json"), sheetJson(s.name + ".png", outSheet, outFrames, tags, more, {
+      const sJson = sheetJson(s.name + ".png", outSheet, outFrames, tags, more, {
         format: s.opts.format, scale: sc, pad: (s.opts.pad ?? 0) * sc, extrude: (s.opts.extrude ?? 0) * sc, normalMap, emissionMap,
-      }));
+      });
+      write(join(out, s.name + ".json"), sJson);
+      let sExtra = "";
+      if (opts.godot) {
+        write(join(out, s.name + ".tres"), spriteFramesTres(sJson, { normalMap }));
+        sExtra = ` + ${s.name}.tres`;
+      }
       if (pals) for (const [n, l] of [["", pals.palette], ...Object.entries(pals.slots)] as [string, string[]][]) write(join(out, `${s.name}${n && "." + n}.hex`), l.map((h) => h.slice(1, 7) + "\n").join(""));
-      lines.push(`sheet ${s.name} ${outSheet.w}x${outSheet.h} (${frames.length} frames)${prev(s.name, outSheet)}`);
+      lines.push(`sheet ${s.name} ${outSheet.w}x${outSheet.h} (${frames.length} frames)${sExtra}${prev(s.name, outSheet)}`);
       // a sheet of animations also plays them all at once in its preview, each in a cell of its own at
       // its own timing (a character's moves side by side, to judge them together)
       // (its frames made as the encoder asks for them, one held at a time; at 1x the checker put in only where they changed)

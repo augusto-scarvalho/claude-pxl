@@ -9,6 +9,7 @@ export * from "./build.ts";
 export * from "./trace.ts";
 export * from "./project.ts";
 export * from "./render.ts";
+export * from "./godot.ts";
 export * from "./light.ts";
 export * from "./glow.ts";
 export * from "./normals.ts";

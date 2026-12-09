@@ -1960,6 +1960,19 @@ High-ROI ideas extracted from auditing 20 external 3D, pixel-art, motion, and ag
 
 ### High ROI (Next candidate waves)
 
+- [x] **Wave 18 — Godot 4 `SpriteFrames` `.tres` Export, `serve --host` & Host `LOCAL.md`** *(inspired by `uilianks/pxl` & `Solace-Thirdplace/claude-pxl`)*:
+  - `pxl build --godot`: emit Godot 4 `SpriteFrames` `<name>.tres` beside every sheet and anim strip (`src/core/godot.ts`: `AtlasTexture` sub-resources, per-tag FPS/duration/loop, `CanvasTexture` wiring when `<name>_n.png` normal maps exist, and `.gdignore` in `_preview/`).
+  - `pxl serve --host <addr>`: bind live viewer to a chosen interface (e.g. `0.0.0.0` for LAN/WSL viewing while GPU runs on a desktop).
+  - Host-specific `LOCAL.md` (git-ignored) checked at the top of `SKILL.md` so multi-machine setups (GPU workstation with coordinator vs CPU-only laptop) stay clean without touching the tracked `SKILL.md`.
+- [ ] **Wave 19 — Live Viewer Annotate Mode & `pxl serve <folder>`** *(inspired by `uilianks/pxl` & `franshjy/claude-pxl`)*:
+  - **Viewer Annotate Mode (`src/node/feedback.ts`, `POST /api/feedback`)**: paint markup or palette-color strokes and drop numbered pixel pins `(x, y)` + notes right in `pxl serve`, writing `<out>/_feedback/<asset>.json` (enriched with 3D `part` and source `file:line` via `mapPixel`), `<asset>.annotated.png`, `<asset>.marks.png`, and `<asset>.current.png`.
+  - **`pxl serve <folder>`**: serve a directory of `*.px.js` files with per-file error isolation, automatic skipping of files included by another file, prefix-grouped gallery playing all anims at once, and warm `--gpu` persistence.
+- [ ] **Wave 20 — 2D Craft & Line Ergonomics** *(inspired by `boticlawn/claude-pxl`, `Waysel07/claude-pxl`, `halilogia/claude-pxl`, `uilianks/pxl`)*:
+  - **`followInk()` + `outlineHoles: false` + inner material contours (`inner` / `innerSkip`)**: tinted/selective outline colors follow `swap`/`recolor` variants automatically; optional open/hole-skipping outlines for lattices.
+  - **`form` volume shading (`form: true | { shape, from, hi, lo, bleed }`)**: cel-style ramp shading from 2D `heightField` running post-`mx`/`flip` with canvas-edge `bleed` support.
+  - **`blob(pts, c)`** smooth closed organic shapes, **scoped coordinate `warp(map, fn)`** (nestable pixel-coordinate deformation for 2D squash/lean), and **`isobox(x, y, z, w, d, h, c)` + `iso()`** 2:1 isometric blocks with automatic ramp shading.
+  - *(Later/optional)* `detail(k)` + `fine()` + `dot()` logical-to-`k×` rendering with 1 px strokes preserved and relative step keys (`"o-1"`, `"o+1"`).
+
 - [ ] **Pixel-Art Splats v2 on GPU** *(inspired by `cobanov/pixelart-gaussiansplat` & `shapeshift-labs-ink-studio`)*:
   - **2×2 supersampling + palette majority vote (`splats(..., { vote: true })`)**: render hard surfel discs at 2× art resolution and vote per 2×2 block so edges between materials never bleed into dirty intermediate colors (fast in `passes.wgsl`).
   - **Two-sided foliage translucency (`leaf: true` on 3D materials)**: light leaves/petals/thin cloth from both sides with 50% shadow attenuation so 3D canopies stay luminous instead of turning into dark blobs.
@@ -1991,7 +2004,6 @@ High-ROI ideas extracted from auditing 20 external 3D, pixel-art, motion, and ag
   - **Parametric `timeOfDay(t)` lighting preset** (`0..1` dawn → noon → dusk → night): returns coherent `{ light, sun, sky, fog, ambient }` bundles to relight any 2D or HD-2D scene in one line.
 - [ ] **Multi-Axis Compare Metrics, Engine Exporters & Agent Workflow Polish** *(inspired by `gokayfem/image-to-sculpt`, `arjun988/blender-skills`, `neokrasav4ik/aibrush`, `OmniFabric`)*:
   - **`pxl compare --metrics`**: report independent measurements (silhouette IoU, chamfer/outline distance, height/width band ratios, palette delta) instead of a single collapsed score; optional 3D build-step timelapse export.
-  - **Godot `.tres` exporter (`sheet(..., { format: "godot" })` / `pxl build --godot`)**: emit ready-to-use `SpriteFrames` / `AtlasTexture` resources linking frames, tags, FPS, pivots, and `_n.png` normal maps.
   - **Ultra-compact optional MCP server** *(inspired by `sculta`)*: expose 4–5 fused tools (`shot`, `describe`, `check`, `inspect`, `edit`) under ~1,000 schema tokens for MCP-first agents.
   - **Sprite "delighting" heuristic on PNG import** *(principle from `OmniFabric`)*: optional flat-albedo normalization when importing shaded references before running `relight()` / `lighting()`.
   - **Anti-metric-hacking art heuristics in `docs/agents.md`** *(inspired by `aibrush`)*: remind agents to prototype 2–3 variants on small fragments (`--at`) side by side before painting full scenes, treat metrics as confirmation rather than a substitute for visual critique, and list current flaws explicitly before finishing.
