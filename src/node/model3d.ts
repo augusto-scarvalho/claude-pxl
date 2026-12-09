@@ -11,44 +11,23 @@ import { glyph, lineWidth } from "../core/font.ts";
 import { Img } from "../core/image.ts";
 import { orthoBasis } from "../core/surface.ts";
 import { SPLAT_LIGHT, Splats } from "../core/splats.ts";
+import type { Model3DClipInfo, Model3DEvalOpts, Model3DMaterial, Model3DMesh, Model3DSource } from "../core/model3d-render.ts";
 import { hash } from "../core/util.ts";
 import { decodePng } from "./png.ts";
 import { perRow } from "./shot.ts";
 
-export interface ModelMat {
-  r: number;
-  g: number;
-  b: number;
-  tex?: Img;
-}
-
-export interface Model3D {
-  /** Transformed vertex positions in pxl Z-up world coordinates, 3 floats per vertex. */
-  verts: Float32Array;
-  /** Transformed unit vertex normals (or 0,0,0 when absent; flat face normal used), 3 floats per vertex. */
-  norms: Float32Array;
-  /** Vertex texture coordinates (u, v), 2 floats per vertex. */
-  uvs: Float32Array;
-  hasUv: boolean;
-  /** Triangle vertex indices, 3 uint32 per triangle. */
-  tris: Uint32Array;
-  /** Material index per triangle. */
-  matIds: Uint16Array;
-  mats: ModelMat[];
-  min: [number, number, number];
-  max: [number, number, number];
-  vertices: number;
-  triangles: number;
-  textures: number;
-  /** Source format info (e.g. "glb", "obj", "stl-binary", "stl-ascii"). */
-  format?: string;
-  /** Source up-axis used when loading ("y" or "z"). */
-  upAxis?: "y" | "z";
-}
+export type ModelMat = Model3DMaterial;
+export type Model3D = Model3DMesh;
 
 export interface LoadModelOpts {
   /** Source up-axis override: "y" (default for .glb/.obj) or "z" (default for .stl). */
   up?: "y" | "z";
+  /** Optional glTF animation clip name or 0-based index. */
+  clip?: string | number;
+  /** Optional glTF animation evaluation time in seconds. */
+  t?: number;
+  /** Optional glTF animation normalized phase in [0, 1). */
+  phase?: number;
 }
 
 export interface MeshStats {
@@ -177,17 +156,29 @@ interface GltfAccessor {
   type: string;
 }
 interface GltfBufferView { buffer: number; byteOffset?: number; byteLength: number; byteStride?: number }
+interface GltfAnimSampler { input: number; output: number; interpolation?: "LINEAR" | "STEP" | "CUBICSPLINE" }
+interface GltfAnimChannel { sampler: number; target: { node?: number; path: "translation" | "rotation" | "scale" | "weights" } }
+interface GltfAnimation { name?: string; channels?: GltfAnimChannel[]; samplers?: GltfAnimSampler[] }
+interface GltfSkin { inverseBindMatrices?: number; joints: number[]; skeleton?: number }
 interface GltfJson {
   scene?: number;
   scenes?: { nodes?: number[] }[];
-  nodes?: { mesh?: number; children?: number[]; matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[] }[];
+  nodes?: { mesh?: number; skin?: number; children?: number[]; matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[] }[];
   meshes?: { primitives?: { attributes?: Record<string, number>; indices?: number; material?: number; mode?: number }[] }[];
-  materials?: { pbrMetallicRoughness?: { baseColorFactor?: number[]; baseColorTexture?: { index: number } } }[];
+  materials?: {
+    name?: string;
+    pbrMetallicRoughness?: { baseColorFactor?: number[]; baseColorTexture?: { index: number } };
+    emissiveFactor?: number[];
+    emissiveTexture?: { index: number };
+    extensions?: { KHR_materials_emissive_strength?: { emissiveStrength?: number } };
+  }[];
   textures?: { source?: number }[];
   images?: { bufferView?: number; mimeType?: string; uri?: string }[];
   buffers?: { byteLength: number; uri?: string }[];
   bufferViews?: GltfBufferView[];
   accessors?: GltfAccessor[];
+  animations?: GltfAnimation[];
+  skins?: GltfSkin[];
 }
 
 const COMP_COUNT: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT2: 4, MAT3: 9, MAT4: 16 };
@@ -225,9 +216,114 @@ function readAccessor(json: GltfJson, buffers: Uint8Array[], index: number): Flo
   return out;
 }
 
-/** Load a glTF 2.0 binary (.glb) file into pxl Z-up coordinates. */
-export function loadGlb(buf: Uint8Array, opts: LoadModelOpts = {}): Model3D {
-  const up = opts.up ?? "y";
+interface ParsedGlbClip {
+  name: string;
+  duration: number;
+  channels: {
+    node: number;
+    path: "translation" | "rotation" | "scale";
+    interp: "LINEAR" | "STEP" | "CUBICSPLINE";
+    times: Float64Array;
+    values: Float64Array;
+  }[];
+}
+
+interface ParsedGlbSkin {
+  joints: number[];
+  ibms: Float64Array[];
+}
+
+interface ParsedGlb {
+  json: GltfJson;
+  buffers: Uint8Array[];
+  mats: ModelMat[];
+  defaultMat: number;
+  textures: number;
+  clips: ParsedGlbClip[];
+  skins: ParsedGlbSkin[];
+  /** Cached decoded mesh primitives so multi-frame evaluation avoids re-decoding accessors. */
+  meshPrims: Map<number, {
+    mode: number;
+    matId: number;
+    pos: Float64Array;
+    norm?: Float64Array;
+    uv?: Float64Array;
+    joints?: Float64Array;
+    weights?: Float64Array;
+    indices?: Float64Array;
+  }[]>;
+}
+
+function quatSlerp(a: number[], b: number[], t: number): [number, number, number, number] {
+  let ax = a[0], ay = a[1], az = a[2], aw = a[3];
+  let bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  let dot = ax * bx + ay * by + az * bz + aw * bw;
+  if (dot < 0) { dot = -dot; bx = -bx; by = -by; bz = -bz; bw = -bw; }
+  let rx: number, ry: number, rz: number, rw: number;
+  if (dot > 0.9995) {
+    rx = ax + t * (bx - ax); ry = ay + t * (by - ay); rz = az + t * (bz - az); rw = aw + t * (bw - aw);
+  } else {
+    const theta0 = Math.acos(Math.max(-1, Math.min(1, dot)));
+    const theta = theta0 * t;
+    const s0 = Math.cos(theta) - dot * (Math.sin(theta) / Math.sin(theta0));
+    const s1 = Math.sin(theta) / Math.sin(theta0);
+    rx = ax * s0 + bx * s1; ry = ay * s0 + by * s1; rz = az * s0 + bz * s1; rw = aw * s0 + bw * s1;
+  }
+  const len = Math.hypot(rx, ry, rz, rw) || 1;
+  return [rx / len, ry / len, rz / len, rw / len];
+}
+
+function sampleChannel(
+  ch: ParsedGlbClip["channels"][number],
+  time: number,
+): number[] {
+  const { times, values, path, interp } = ch;
+  const n = times.length;
+  const stride = path === "rotation" ? 4 : 3;
+  const block = interp === "CUBICSPLINE" ? stride * 3 : stride;
+  const valOff = interp === "CUBICSPLINE" ? stride : 0;
+  const readAt = (k: number) => {
+    const o = k * block + valOff;
+    const out: number[] = [];
+    for (let i = 0; i < stride; i++) out.push(values[o + i]);
+    return out;
+  };
+  if (n <= 1 || time <= times[0]) return readAt(0);
+  if (time >= times[n - 1]) return readAt(n - 1);
+  // Binary search keyframe bracket [lo, lo + 1]
+  let lo = 0, hi = n - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (times[mid] <= time) lo = mid; else hi = mid;
+  }
+  if (interp === "STEP") return readAt(lo);
+  const dt = times[lo + 1] - times[lo];
+  const u = dt > 1e-12 ? (time - times[lo]) / dt : 0;
+  if (interp === "CUBICSPLINE") {
+    const u2 = u * u, u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1;
+    const h10 = u3 - 2 * u2 + u;
+    const h01 = -2 * u3 + 3 * u2;
+    const h11 = u3 - u2;
+    const o0 = lo * block, o1 = (lo + 1) * block;
+    const out: number[] = [];
+    for (let i = 0; i < stride; i++) {
+      const v0 = values[o0 + stride + i], b0 = values[o0 + stride * 2 + i];
+      const a1 = values[o1 + i], v1 = values[o1 + stride + i];
+      out.push(h00 * v0 + h10 * dt * b0 + h01 * v1 + h11 * dt * a1);
+    }
+    if (path === "rotation") {
+      const len = Math.hypot(out[0], out[1], out[2], out[3]) || 1;
+      return [out[0] / len, out[1] / len, out[2] / len, out[3] / len];
+    }
+    return out;
+  }
+  const a = readAt(lo), b = readAt(lo + 1);
+  if (path === "rotation") return quatSlerp(a, b, u);
+  return a.map((v, i) => v + (b[i] - v) * u);
+}
+
+function parseGlb(buf: Uint8Array): ParsedGlb {
   if (buf.byteLength < 20) throw new PxError("not a .glb file (too short)");
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   if (dv.getUint32(0, true) !== 0x46546c67) throw new PxError("not a .glb file (bad magic header)");
@@ -279,7 +375,7 @@ export function loadGlb(buf: Uint8Array, opts: LoadModelOpts = {}): Model3D {
   };
 
   let textures = 0;
-  const mats: ModelMat[] = (json.materials ?? []).map((m) => {
+  const mats: ModelMat[] = (json.materials ?? []).map((m, idx) => {
     const pbr = m.pbrMetallicRoughness;
     const f = pbr?.baseColorFactor ?? [1, 1, 1, 1];
     let tex: Img | undefined;
@@ -288,53 +384,173 @@ export function loadGlb(buf: Uint8Array, opts: LoadModelOpts = {}): Model3D {
       if (src !== undefined) tex = getImage(src);
       if (tex) textures++;
     }
-    return { r: linToSrgb(f[0] ?? 1), g: linToSrgb(f[1] ?? 1), b: linToSrgb(f[2] ?? 1), ...(tex ? { tex } : {}) };
+    let emissiveTex: Img | undefined;
+    if (m.emissiveTexture !== undefined) {
+      const src = json.textures?.[m.emissiveTexture.index]?.source;
+      if (src !== undefined) emissiveTex = getImage(src);
+      if (emissiveTex) textures++;
+    }
+    const ef = m.emissiveFactor;
+    const er = ef ? linToSrgb(ef[0] ?? 0) : 0;
+    const eg = ef ? linToSrgb(ef[1] ?? 0) : 0;
+    const eb = ef ? linToSrgb(ef[2] ?? 0) : 0;
+    const emissiveStrength = m.extensions?.KHR_materials_emissive_strength?.emissiveStrength;
+    return {
+      name: m.name || `mat_${idx}`,
+      r: linToSrgb(f[0] ?? 1),
+      g: linToSrgb(f[1] ?? 1),
+      b: linToSrgb(f[2] ?? 1),
+      ...(tex ? { tex } : {}),
+      ...(er || eg || eb ? { er, eg, eb } : {}),
+      ...(emissiveTex ? { emissiveTex } : {}),
+      ...(emissiveStrength !== undefined ? { emissiveStrength } : {}),
+    };
   });
-  // Fallback default material at the end for primitives without a material index.
   const defaultMat = mats.length;
-  mats.push({ r: 204, g: 204, b: 204 });
+  mats.push({ name: "default", r: 204, g: 204, b: 204 });
 
-  // First pass: traverse scene graph to collect mesh instances and total counts.
-  const instances: { mesh: number; mat: M4 }[] = [];
+  // Parse animations once
+  const clips: ParsedGlbClip[] = (json.animations ?? []).map((a, idx) => {
+    let duration = 0;
+    const channels: ParsedGlbClip["channels"] = [];
+    for (const ch of a.channels ?? []) {
+      const node = ch.target?.node;
+      const path = ch.target?.path;
+      if (node === undefined || (path !== "translation" && path !== "rotation" && path !== "scale")) continue;
+      const smp = a.samplers?.[ch.sampler];
+      if (!smp) continue;
+      const times = readAccessor(json, buffers, smp.input);
+      const values = readAccessor(json, buffers, smp.output);
+      if (times.length > 0 && times[times.length - 1] > duration) duration = times[times.length - 1];
+      channels.push({ node, path, interp: smp.interpolation ?? "LINEAR", times, values });
+    }
+    return { name: a.name || `clip_${idx}`, duration, channels };
+  });
+
+  // Parse skins + inverseBindMatrices once
+  const skins: ParsedGlbSkin[] = (json.skins ?? []).map((s) => {
+    const ibms: Float64Array[] = [];
+    const rawIbm = s.inverseBindMatrices !== undefined ? readAccessor(json, buffers, s.inverseBindMatrices) : undefined;
+    for (let j = 0; j < s.joints.length; j++) {
+      ibms.push(rawIbm ? rawIbm.subarray(j * 16, j * 16 + 16) : m4Id());
+    }
+    return { joints: s.joints, ibms };
+  });
+
+  // Cache primitive accessors once
+  const meshPrims: ParsedGlb["meshPrims"] = new Map();
+  for (let mi = 0; mi < (json.meshes?.length ?? 0); mi++) {
+    const mesh = json.meshes![mi];
+    const list: NonNullable<ReturnType<ParsedGlb["meshPrims"]["get"]>> = [];
+    for (const prim of mesh.primitives ?? []) {
+      const mode = prim.mode ?? 4;
+      if (mode !== 4 && mode !== 5 && mode !== 6) continue;
+      const posIdx = prim.attributes?.POSITION;
+      if (posIdx === undefined) continue;
+      const pos = readAccessor(json, buffers, posIdx);
+      if (pos.length < 3) continue;
+      list.push({
+        mode,
+        matId: prim.material !== undefined && prim.material < mats.length ? prim.material : defaultMat,
+        pos,
+        norm: prim.attributes?.NORMAL !== undefined ? readAccessor(json, buffers, prim.attributes.NORMAL) : undefined,
+        uv: prim.attributes?.TEXCOORD_0 !== undefined ? readAccessor(json, buffers, prim.attributes.TEXCOORD_0) : undefined,
+        joints: prim.attributes?.JOINTS_0 !== undefined ? readAccessor(json, buffers, prim.attributes.JOINTS_0) : undefined,
+        weights: prim.attributes?.WEIGHTS_0 !== undefined ? readAccessor(json, buffers, prim.attributes.WEIGHTS_0) : undefined,
+        indices: prim.indices !== undefined ? readAccessor(json, buffers, prim.indices) : undefined,
+      });
+    }
+    meshPrims.set(mi, list);
+  }
+
+  return { json, buffers, mats, defaultMat, textures, clips, skins, meshPrims };
+}
+
+function evalGlb(parsed: ParsedGlb, opts: LoadModelOpts = {}): Model3D {
+  const up = opts.up ?? "y";
+  const { json, mats, textures, clips, skins, meshPrims } = parsed;
+
+  // Resolve requested animation clip + evaluation time
+  let activeClip: ParsedGlbClip | undefined;
+  const wantAnim = opts.clip !== undefined || opts.t !== undefined || opts.phase !== undefined;
+  if (clips.length && wantAnim) {
+    if (typeof opts.clip === "number") {
+      activeClip = clips[opts.clip];
+      if (!activeClip) throw new PxError(`glb: animation clip index ${opts.clip} out of range (0..${clips.length - 1})`);
+    } else if (typeof opts.clip === "string") {
+      activeClip = clips.find((c) => c.name === opts.clip);
+      if (!activeClip) throw new PxError(`glb: animation clip '${opts.clip}' not found (available: ${clips.map((c) => c.name).join(", ")})`);
+    } else {
+      activeClip = clips[0];
+    }
+  }
+
+  // Evaluate per-node TRS overrides from the active animation clip
+  const trsOverrides = new Map<number, { t?: number[]; r?: number[]; s?: number[] }>();
+  if (activeClip) {
+    let time = 0;
+    if (opts.t !== undefined && Number.isFinite(opts.t)) {
+      time = activeClip.duration > 1e-9 ? ((opts.t % activeClip.duration) + activeClip.duration) % activeClip.duration : 0;
+    } else if (opts.phase !== undefined && Number.isFinite(opts.phase)) {
+      const ph = ((opts.phase % 1) + 1) % 1;
+      time = ph * activeClip.duration;
+    }
+    for (const ch of activeClip.channels) {
+      let ov = trsOverrides.get(ch.node);
+      if (!ov) { ov = {}; trsOverrides.set(ch.node, ov); }
+      const v = sampleChannel(ch, time);
+      if (ch.path === "translation") ov.t = v;
+      else if (ch.path === "rotation") ov.r = v;
+      else if (ch.path === "scale") ov.s = v;
+    }
+  }
+
+  // Traverse scene graph to compute world matrices for ALL nodes (needed by both meshes and skin joints)
+  const nodeWorlds = new Map<number, M4>();
+  const instances: { mesh: number; skin?: number; mat: M4 }[] = [];
   const visit = (nodeIdx: number, parent: M4) => {
     const node = json.nodes?.[nodeIdx];
     if (!node) return;
-    const local = node.matrix && node.matrix.length === 16 ? new Float64Array(node.matrix) : m4FromTrs(node.translation, node.rotation, node.scale);
+    const ov = trsOverrides.get(nodeIdx);
+    const local = !ov && node.matrix && node.matrix.length === 16
+      ? new Float64Array(node.matrix)
+      : m4FromTrs(ov?.t ?? node.translation, ov?.r ?? node.rotation, ov?.s ?? node.scale);
     const world = m4Mul(parent, local);
-    if (node.mesh !== undefined) instances.push({ mesh: node.mesh, mat: world });
+    nodeWorlds.set(nodeIdx, world);
+    if (node.mesh !== undefined) instances.push({ mesh: node.mesh, skin: node.skin, mat: world });
     if (node.children) for (const c of node.children) visit(c, world);
   };
   const roots = json.scenes?.[json.scene ?? 0]?.nodes ?? (json.nodes?.length ? [0] : []);
   for (const r of roots) visit(r, m4Id());
 
-  // Collect primitives into flat buffers.
+  // Collect primitives into flat buffers (applying rigid world matrix or linear blend skinning).
   const vertChunks: Float32Array[] = [], normChunks: Float32Array[] = [], uvChunks: Float32Array[] = [];
   const triChunks: Uint32Array[] = [], matChunks: Uint16Array[] = [];
   let totalVerts = 0, totalTris = 0, hasUv = false;
   const min: [number, number, number] = [Infinity, Infinity, Infinity];
   const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  const skinMat = new Float64Array(16);
 
   for (const inst of instances) {
-    const mesh = json.meshes?.[inst.mesh];
-    if (!mesh?.primitives?.length) continue;
+    const prims = meshPrims.get(inst.mesh);
+    if (!prims?.length) continue;
+    const skin = inst.skin !== undefined ? skins[inst.skin] : undefined;
+    let jointWorldMats: M4[] | undefined;
+    if (skin) {
+      jointWorldMats = skin.joints.map((jNode, j) => m4Mul(nodeWorlds.get(jNode) ?? m4Id(), skin.ibms[j]));
+    }
     const { n: nmat, det } = normalMat3(inst.mat);
-    // Skip zero-scale nodes (e.g., hidden frames in stepped-scale glTF animations).
-    if (Math.abs(det) < 1e-12) continue;
-    const flipWind = det < 0;
+    if (!skin && Math.abs(det) < 1e-12) continue;
+    const flipWind = !skin && det < 0;
     const m = inst.mat;
 
-    for (const prim of mesh.primitives) {
-      const mode = prim.mode ?? 4;
-      if (mode !== 4 && mode !== 5 && mode !== 6) continue;
-      const posIdx = prim.attributes?.POSITION;
-      if (posIdx === undefined) continue;
-      const rawPos = readAccessor(json, buffers, posIdx);
+    for (const prim of prims) {
+      const rawPos = prim.pos;
       const vCount = rawPos.length / 3;
-      if (!vCount) continue;
-
-      const rawNorm = prim.attributes?.NORMAL !== undefined ? readAccessor(json, buffers, prim.attributes.NORMAL) : undefined;
-      const rawUv = prim.attributes?.TEXCOORD_0 !== undefined ? readAccessor(json, buffers, prim.attributes.TEXCOORD_0) : undefined;
+      const rawNorm = prim.norm;
+      const rawUv = prim.uv;
       if (rawUv) hasUv = true;
+      const useSkin = !!(jointWorldMats && prim.joints && prim.weights);
 
       const vArr = new Float32Array(vCount * 3);
       const nArr = new Float32Array(vCount * 3);
@@ -342,10 +558,40 @@ export function loadGlb(buf: Uint8Array, opts: LoadModelOpts = {}): Model3D {
 
       for (let i = 0; i < vCount; i++) {
         const x = rawPos[i * 3], y = rawPos[i * 3 + 1], z = rawPos[i * 3 + 2];
-        const wx = m[0] * x + m[4] * y + m[8] * z + m[12];
-        const wy = m[1] * x + m[5] * y + m[9] * z + m[13];
-        const wz = m[2] * x + m[6] * y + m[10] * z + m[14];
-        // Convert to pxl Z-up (Y-up sources rotate via (x, -z, y); Z-up sources stay as-is)
+        let wx: number, wy: number, wz: number;
+        let tnx = 0, tny = 0, tnz = 0;
+        if (useSkin) {
+          skinMat.fill(0);
+          let wSum = 0;
+          for (let k = 0; k < 4; k++) {
+            const w = prim.weights![i * 4 + k];
+            if (w === 0) continue;
+            wSum += w;
+            const jm = jointWorldMats![prim.joints![i * 4 + k]] ?? m4Id();
+            for (let e = 0; e < 16; e++) skinMat[e] += jm[e] * w;
+          }
+          if (wSum === 0) skinMat.set(m);
+          wx = skinMat[0] * x + skinMat[4] * y + skinMat[8] * z + skinMat[12];
+          wy = skinMat[1] * x + skinMat[5] * y + skinMat[9] * z + skinMat[13];
+          wz = skinMat[2] * x + skinMat[6] * y + skinMat[10] * z + skinMat[14];
+          if (rawNorm) {
+            const sn = normalMat3(skinMat).n;
+            const nx = rawNorm[i * 3], ny = rawNorm[i * 3 + 1], nz = rawNorm[i * 3 + 2];
+            tnx = sn[0] * nx + sn[1] * ny + sn[2] * nz;
+            tny = sn[3] * nx + sn[4] * ny + sn[5] * nz;
+            tnz = sn[6] * nx + sn[7] * ny + sn[8] * nz;
+          }
+        } else {
+          wx = m[0] * x + m[4] * y + m[8] * z + m[12];
+          wy = m[1] * x + m[5] * y + m[9] * z + m[13];
+          wz = m[2] * x + m[6] * y + m[10] * z + m[14];
+          if (rawNorm) {
+            const nx = rawNorm[i * 3], ny = rawNorm[i * 3 + 1], nz = rawNorm[i * 3 + 2];
+            tnx = nmat[0] * nx + nmat[1] * ny + nmat[2] * nz;
+            tny = nmat[3] * nx + nmat[4] * ny + nmat[5] * nz;
+            tnz = nmat[6] * nx + nmat[7] * ny + nmat[8] * nz;
+          }
+        }
         const px = wx, py = up === "y" ? -wz : wy, pz = up === "y" ? wy : wz;
         vArr[i * 3] = px; vArr[i * 3 + 1] = py; vArr[i * 3 + 2] = pz;
         if (px < min[0]) min[0] = px; if (px > max[0]) max[0] = px;
@@ -353,10 +599,6 @@ export function loadGlb(buf: Uint8Array, opts: LoadModelOpts = {}): Model3D {
         if (pz < min[2]) min[2] = pz; if (pz > max[2]) max[2] = pz;
 
         if (rawNorm) {
-          const nx = rawNorm[i * 3], ny = rawNorm[i * 3 + 1], nz = rawNorm[i * 3 + 2];
-          const tnx = nmat[0] * nx + nmat[1] * ny + nmat[2] * nz;
-          const tny = nmat[3] * nx + nmat[4] * ny + nmat[5] * nz;
-          const tnz = nmat[6] * nx + nmat[7] * ny + nmat[8] * nz;
           const len = Math.hypot(tnx, tny, tnz) || 1;
           nArr[i * 3] = tnx / len;
           nArr[i * 3 + 1] = (up === "y" ? -tnz : tny) / len;
@@ -367,24 +609,23 @@ export function loadGlb(buf: Uint8Array, opts: LoadModelOpts = {}): Model3D {
         }
       }
 
-      const rawIdx = prim.indices !== undefined ? readAccessor(json, buffers, prim.indices) : undefined;
+      const rawIdx = prim.indices;
       const idxCount = rawIdx ? rawIdx.length : vCount;
       const getIdx = rawIdx ? (k: number) => rawIdx[k] : (k: number) => k;
-      const triCount = mode === 4 ? Math.floor(idxCount / 3) : Math.max(0, idxCount - 2);
+      const triCount = prim.mode === 4 ? Math.floor(idxCount / 3) : Math.max(0, idxCount - 2);
       if (!triCount) continue;
 
       const tArr = new Uint32Array(triCount * 3);
       const mArr = new Uint16Array(triCount);
-      const matId = prim.material !== undefined && prim.material < mats.length ? prim.material : defaultMat;
-      mArr.fill(matId);
+      mArr.fill(prim.matId);
       const baseV = totalVerts;
 
-      if (mode === 4) {
+      if (prim.mode === 4) {
         for (let t = 0; t < triCount; t++) {
           const a = baseV + getIdx(t * 3), b = baseV + getIdx(t * 3 + 1), c = baseV + getIdx(t * 3 + 2);
           tArr[t * 3] = a; tArr[t * 3 + 1] = flipWind ? c : b; tArr[t * 3 + 2] = flipWind ? b : c;
         }
-      } else if (mode === 5) {
+      } else if (prim.mode === 5) {
         for (let t = 0; t < triCount; t++) {
           const a = baseV + getIdx(t), b = baseV + getIdx(t + 1), c = baseV + getIdx(t + 2);
           const swap = (t & 1) !== 0 ? !flipWind : flipWind;
@@ -406,7 +647,18 @@ export function loadGlb(buf: Uint8Array, opts: LoadModelOpts = {}): Model3D {
   }
 
   if (!totalTris) throw new PxError(".glb contains no triangle geometry");
-  return { ...packModel(vertChunks, normChunks, uvChunks, triChunks, matChunks, mats, min, max, totalVerts, totalTris, hasUv, textures), format: "glb", upAxis: up };
+  const clipInfos: Model3DClipInfo[] = clips.map((c) => ({ name: c.name, duration: c.duration }));
+  return {
+    ...packModel(vertChunks, normChunks, uvChunks, triChunks, matChunks, mats, min, max, totalVerts, totalTris, hasUv, textures),
+    format: "glb",
+    upAxis: up,
+    ...(clipInfos.length ? { clips: clipInfos } : {}),
+  };
+}
+
+/** Load a glTF 2.0 binary (.glb) file into pxl Z-up coordinates (supports static & animated/skinned clips). */
+export function loadGlb(buf: Uint8Array, opts: LoadModelOpts = {}): Model3D {
+  return evalGlb(parseGlb(buf), opts);
 }
 
 /** Load a Wavefront .obj file (and optional sibling .mtl) into pxl Z-up coordinates. */
@@ -425,7 +677,7 @@ export function loadObj(path: string, opts: LoadModelOpts = {}): Model3D {
       const parts = line.split(/\s+/);
       if (parts[0] === "newmtl" && parts[1]) {
         cur = parts.slice(1).join(" ");
-        if (!matIndex.has(cur)) { matIndex.set(cur, mats.length); mats.push({ r: 204, g: 204, b: 204 }); }
+        if (!matIndex.has(cur)) { matIndex.set(cur, mats.length); mats.push({ name: cur, r: 204, g: 204, b: 204 }); }
       } else if (parts[0] === "Kd" && cur && parts.length >= 4) {
         const m = mats[matIndex.get(cur)!];
         m.r = Math.max(0, Math.min(255, Math.round(Number(parts[1]) * 255)));
@@ -682,6 +934,50 @@ export function loadModel3d(path: string, opts: LoadModelOpts = {}): Model3D {
   if (ext === ".glb") return loadGlb(readFileSync(path), opts);
   if (ext === ".obj") return loadObj(path, opts);
   if (ext === ".stl") return loadStl(readFileSync(path), opts);
+  throw new PxError(`unsupported 3D model format '${ext}' (expected .glb, .obj, or .stl)`);
+}
+
+/**
+ * Load a reusable 3D model source handle (.glb, .obj, or .stl) that parses geometry, textures,
+ * skins, and glTF animation clips once and evaluates any pose/frame quickly on demand.
+ */
+export function loadModelSource(path: string, baseOpts: LoadModelOpts = {}): Model3DSource {
+  const ext = extname(path).toLowerCase();
+  if (ext === ".glb") {
+    const parsed = parseGlb(readFileSync(path));
+    const clips: Model3DClipInfo[] = parsed.clips.map((c) => ({ name: c.name, duration: c.duration }));
+    const frameCache = new Map<string, Model3D>();
+    return {
+      __model3d: true,
+      path,
+      clips,
+      eval(evalOpts: Model3DEvalOpts = {}): Model3D {
+        const up = evalOpts.up ?? baseOpts.up ?? "y";
+        const clip = evalOpts.clip ?? baseOpts.clip;
+        const t = evalOpts.t ?? baseOpts.t;
+        const phase = evalOpts.phase ?? baseOpts.phase;
+        const key = `${up}|${clip ?? ""}|${t ?? ""}|${phase ?? ""}`;
+        let hit = frameCache.get(key);
+        if (!hit) {
+          hit = evalGlb(parsed, { up, clip, t, phase });
+          if (frameCache.size < 128) frameCache.set(key, hit);
+        }
+        return hit;
+      },
+    };
+  }
+  if (ext === ".obj" || ext === ".stl") {
+    const staticMesh = loadModel3d(path, baseOpts);
+    return {
+      __model3d: true,
+      path,
+      clips: [],
+      eval(evalOpts: Model3DEvalOpts = {}): Model3D {
+        if (evalOpts.up && evalOpts.up !== staticMesh.upAxis) return loadModel3d(path, { ...baseOpts, up: evalOpts.up });
+        return staticMesh;
+      },
+    };
+  }
   throw new PxError(`unsupported 3D model format '${ext}' (expected .glb, .obj, or .stl)`);
 }
 
@@ -1090,6 +1386,12 @@ export interface ModelSplatOpts {
   scale?: number | "unit";
   /** Source up-axis override ("y" default for .glb/.obj, "z" default for .stl). */
   up?: "y" | "z";
+  /** Optional glTF animation clip name or index (for animated .glb models). */
+  clip?: string | number;
+  /** Optional glTF animation time in seconds. */
+  t?: number;
+  /** Optional glTF animation normalized phase [0, 1). */
+  phase?: number;
   /** Deterministic PRNG seed (default 1). */
   seed?: number;
   /** Sun direction [x, y, z] for initial surfel sun visibility. */

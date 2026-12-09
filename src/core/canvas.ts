@@ -17,6 +17,7 @@ import { type Solid, type SolidCanvas, type SolidOpts, castSolids, drawSolids, p
 import { type SurfaceCanvas, type SurfaceOpts, type SurfaceView, type VoxelOpts, drawSurface, drawVoxels, partIndex } from "./surface.ts";
 import { type VolumeOpts, drawVolume } from "./volume.ts";
 import { type SplatOpts, drawSplats } from "./splats.ts";
+import { type Model3DMesh, type Model3DRenderOpts, type Model3DSource, drawModel3d } from "./model3d-render.ts";
 import { type DecalOpts, drawDecal } from "./decal.ts";
 import { type Draw3dOpts, drawWorld } from "./world3d.ts";
 import { byHeading } from "./rig3d.ts";
@@ -1432,6 +1433,11 @@ export class Canvas {
     drawSplats(this as unknown as SurfaceCanvas, set, this.in3d(opts));
   }
 
+  /** External 3D model (.glb, .obj, .stl — static or animated/skinned) rasterized directly to pixel art with depth, normals (_n.png), and emission (_e.png). */
+  model3d(src: Model3DSource | Model3DMesh, opts: Model3DRenderOpts = {}): void {
+    drawModel3d(this as unknown as SurfaceCanvas & { pal: Palette; frame?: number; frames?: number; phase?: number; t?: number }, src, opts);
+  }
+
   /** Hand-drawn pixel art pinned to a field's surface (a face, a rune, an emblem), crisp in any camera, after the surface(): see decal.ts. */
   decal(name: string, opts: DecalOpts = {}): void {
     drawDecal(this as unknown as Parameters<typeof drawDecal>[0], name, this.in3d(opts, false));
@@ -2487,7 +2493,7 @@ const TUFTS = [`
 export const OPS = [
   "px", "closeLine", "rect", "box", "line", "curve", "hline", "vline", "ellipse", "circ", "ring", "arc", "poly", "blob", "isobox", "fill",
   "dither", "grad", "noise", "recolor", "shade", "light", "relight", "form", "rampmap", "foliage", "warp", "effect",
-  "stamp", "tile", "pattern", "panel", "tilemap", "scatter", "grid", "runs", "wire", "text", "bubble", "cells", "lamp", "bump", "normals", "pose", "plane", "terrain", "solids", "shadows", "mesh", "sprites3d", "surface", "voxels", "volume", "splats", "decal", "draw3d", "capsule", "flame", "scroll", "clouds", "plume", "smoke", "weather", "particles", "trail", "cast", "shake",
+  "stamp", "tile", "pattern", "panel", "tilemap", "scatter", "grid", "runs", "wire", "text", "bubble", "cells", "lamp", "bump", "normals", "pose", "plane", "terrain", "solids", "shadows", "mesh", "sprites3d", "surface", "voxels", "volume", "splats", "model3d", "decal", "draw3d", "capsule", "flame", "scroll", "clouds", "plume", "smoke", "weather", "particles", "trail", "cast", "shake",
 ] as const;
 export type OpName = (typeof OPS)[number];
 

@@ -1766,8 +1766,8 @@ What the phases left, each waiting for a reason:
   (`gpu:wgpu-v1`). Measured on RTX 5070 Ti & RTX 3090 ([perf notes](docs/perf-notes.md#optional-gpu-acceleration-with-rust-wgpu-2026-12)):
   `post()` 1080p **7–24×** (99.999% exact), `volume()` **3–21×** (100% tone parity), analytical + `j.sweep` `surface()`
   **6–33×** (99.8–100% parity; arbitrary non-sweep `sdf.field()` falls back cleanly to CPU). Remaining follow-ups:
-  - [ ] **Multi-pose GPU batching** in `Project` / `rig3d` (for libraries of many tiny `<4096`-cell poses like `character_kit`, measured 12–21× in batch vs 0.3× single-pose).
-  - [ ] **HD-2D `mesh()` GPU rasterizer** (after accelerating `post()`, `drawMesh` + `scale` are the remaining bottlenecks in 1080p HD-2D scenes).
+  - [x] **Multi-pose GPU batching** in `Project` / `rig3d` (shipped Wave 11, `169d7c0`).
+  - [x] **HD-2D `mesh()` GPU rasterizer** (shipped Waves 12 & 15, `169d7c0`, `f667a83`).
 - [x] **An interactive 3D view**: `pxl serve` serves `/3d` (and a "3D" link in the viewer): the `.glb`
   and `.ply` export3d wrote, turned with the mouse, a moving `.glb` playing; three.js 0.169 from a
   pinned CDN build, nothing installed, and nothing else of pxl needs the network.
@@ -1985,8 +1985,8 @@ High-ROI ideas extracted from auditing 20 external 3D, pixel-art, motion, and ag
 - [x] **Wave 22 — Pairwise 3D Assembly Contact Graph & Geometric Queries in `world3d`** *(inspired by `wrong-nebula/sculta`)*:
   - Classify nearby `world3d` part pairs in `pxl check` as `INTERSECTING`, `CONTACT`, `NEAR_GAP` (floating props a few cm off the floor/table), or `DISJOINT`, emitting **0 extra tokens on clean builds**.
   - Expose deterministic DSL queries `clearance(partA, partB)` (minimum 3D distance) and `section(part, z)` (horizontal cross-section area/bounds) for cleaner `expect3d` rules and collision-free placement.
-- [ ] **Native `.glb` (Static & Animated) → Pixel Art in DSL + GPU** *(inspired by `GodotPixelRenderer`, `DreamMixGames` / 80.lv, `TRELLIS-Studio`, `Charakuru`, `LATO.2`)*:
-  - Extend `src/node/model3d.ts` + `mesh_raster.wgsl` so `.px.js` files can render external static or skeletal-animated `.glb`/`.gltf` assets directly into pixel-art sprites, 8/16/32-direction turnarounds, or HD-2D `mesh()` scenes with locked palette ramps, albedo, normal maps (`_n.png`), and emission (`_e.png`) — bridging upstream AI/Blender/Sculta 3D tools into `pxl` with zero ML inside `pxl`.
+- [x] **Wave 23 — Native `.glb` (Static & Animated) → Pixel Art in DSL + GPU** *(inspired by `GodotPixelRenderer`, `DreamMixGames` / 80.lv, `TRELLIS-Studio`, `Charakuru`, `LATO.2`)*:
+  - Extended `src/node/model3d.ts` with glTF 2.0 TRS animations (`LINEAR`/`STEP`/`CUBICSPLINE` + quaternion `slerp`), skeletal linear blend skinning (`JOINTS_0`/`WEIGHTS_0`/`inverseBindMatrices`), material names, and emissive factors/textures, plus pure-TS rasterizer `src/core/model3d-render.ts` (`model3d()`, `model3d.load()`, `model3d.turnaround()`, `model3d.faces()`) writing albedo, depth, OpenGL normal maps (`_n.png`), emission (`_e.png`), 3D part IDs, 2×2 majority palette `vote: true`, `"self"` auto-selout, and GPU-accelerated HD-2D `mesh()` faces.
 
 ### Medium ROI (Ergonomics, Scene Life & Engine Integrations)
 

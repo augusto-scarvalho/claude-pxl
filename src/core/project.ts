@@ -14,6 +14,7 @@ import { parsePlySplats } from "./files3d.ts";
 import { FORM_OPTS } from "./form.ts";
 import { VOLUME_OPTS } from "./volume.ts";
 import { SPLAT_OPTS, Splats, makeSplats } from "./splats.ts";
+import { type Model3DFacesOpts, type Model3DMesh, type Model3DRenderOpts, type Model3DSource, modelToMeshFaces } from "./model3d-render.ts";
 import { scatter } from "./scatter.ts";
 import { DECAL_OPTS, hasHeadingViews } from "./decal.ts";
 import { BUILDERS, type Built, PX, atPpm, defineBuilder, remakeable } from "./builders.ts";
@@ -81,6 +82,7 @@ export const SIGNATURES: Record<string, string> = {
   voxels: "grid:o ?opts:o",
   volume: "density:o ?opts:o",
   splats: "set:o ?opts:o",
+  model3d: "src:o ?opts:o",
   decal: "name:s ?opts:o",
   draw3d: "world:o ?opts:o",
   capsule: "x0:n y0:n r0:n x1:n y1:n r1:n ramp:s ?opts:o",
@@ -160,6 +162,7 @@ export const OP_OPTS: Record<string, string[]> = {
   voxels: VOXEL_OPTS,
   volume: VOLUME_OPTS,
   splats: SPLAT_OPTS,
+  model3d: ["clip", "t", "phase", "up", "heading", "yaw", "pitch", "view", "scale", "pad", "ppm", "at", "light", "tones", "dither", "mats", "palette", "normals", "emit", "outline", "vote", "over"],
   decal: DECAL_OPTS,
   draw3d: DRAW3D_OPTS,
   capsule: ["light", "rim"],
@@ -409,6 +412,7 @@ export class Project implements BuildCtx {
   /** Set by a loader to support binary 3D files (e.g. `sdf.splats("capture.ply")`): raw bytes, path relative to the art file. */
   binHook?: (path: string) => Uint8Array;
   model3dHook?: (path: string, opts?: Record<string, unknown>) => Splats;
+  model3dLoadHook?: (path: string, opts?: Record<string, unknown>) => Model3DSource;
   /** Set by a loader to support { png } and use("x.png"): the decoded image, path relative to the art file. */
   pngHook?: (path: string) => Img;
   /** Set by a loader for { frozen }: a path relative to the art file, absolute, and whether a file is there. */
@@ -2242,6 +2246,85 @@ export class Project implements BuildCtx {
         return { __op: true, name: "pose", args: [readJoints(data), opts], loc };
       } catch (e) { throw wrap(e).within("pose", loc); }
     };
+    // model3d("model.glb" | handle, opts): render static or animated/skinned .glb/.obj/.stl directly to pixel art (+ _n.png + _e.png)
+    const resolveModelSrc = (src: unknown, opts: Record<string, unknown>, loc?: string): Model3DSource | Model3DMesh => {
+      if (typeof src === "string") {
+        if (!this.model3dLoadHook) throw new PxError("model3d(path) needs an art file on disk", loc);
+        return this.model3dLoadHook(src, opts);
+      }
+      if (src && typeof src === "object" && ("__model3d" in src || ("verts" in src && "tris" in src))) return src as Model3DSource | Model3DMesh;
+      throw new PxError('model3d("model.glb" | handle, { clip?, heading?, pitch?, scale?, mats?, palette?, vote?, normals?, emit?, outline? })', loc);
+    };
+    const model3dOp = (src: unknown, opts: unknown = {}): Op => {
+      const loc = this.callerLoc();
+      try {
+        if (!isPlainObject(opts)) throw new PxError('model3d("model.glb", { clip?, heading?, pitch?, scale?, mats?, palette?, vote?, normals?, emit?, outline? })');
+        checkKeys("model3d", opts, OP_OPTS.model3d);
+        const loaded = resolveModelSrc(src, opts, loc);
+        return { __op: true, name: "model3d", args: [loaded, opts], loc };
+      } catch (e) { throw wrap(e).within("model3d", loc); }
+    };
+    env.model3d = Object.assign(model3dOp, {
+      load: (path: unknown, opts: unknown = {}) => {
+        const loc = this.callerLoc();
+        try {
+          if (typeof path !== "string" || !path) throw new PxError('model3d.load("model.glb", { up? })');
+          if (!isPlainObject(opts)) throw new PxError('model3d.load("model.glb", { up? })');
+          checkKeys("model3d.load", opts, ["up", "clip", "t", "phase"]);
+          return resolveModelSrc(path, opts, loc) as Model3DSource;
+        } catch (e) { throw wrap(e).within("model3d.load", loc); }
+      },
+      faces: (src: unknown, opts: unknown = {}) => {
+        const loc = this.callerLoc();
+        try {
+          if (!isPlainObject(opts)) throw new PxError('model3d.faces("model.glb", { clip?, t?, phase?, up?, scale?, at?, yaw?, mats?, ramp? })');
+          checkKeys("model3d.faces", opts, ["clip", "t", "phase", "up", "scale", "at", "yaw", "mats", "ramp"]);
+          const loaded = resolveModelSrc(src, opts, loc);
+          return modelToMeshFaces(loaded, this.pal, opts as Model3DFacesOpts);
+        } catch (e) { throw wrap(e).within("model3d.faces", loc); }
+      },
+      turnaround: (name: unknown, src: unknown, opts: unknown = {}) => {
+        const loc = this.callerLoc();
+        try {
+          if (typeof name !== "string" || !name || !isPlainObject(opts))
+            throw new PxError('model3d.turnaround("name", "model.glb", { w, h, n?, headings?, frames?, fps?, clip?, pitch?, ... })');
+          const {
+            w = 48, h = 48, n = 8, headings, frames, fps = 10, pivot = "bottom",
+            outline: assetOutline, selout, floor, loop,
+            ...renderOpts
+          } = opts as Record<string, unknown>;
+          checkKeys(`model3d.turnaround '${name}'`, renderOpts, OP_OPTS.model3d);
+          const loaded = resolveModelSrc(src, renderOpts, loc);
+          const dirs: { label: string; deg: number }[] = Array.isArray(headings)
+            ? (headings as (string | number)[]).map((hd) => ({
+                label: typeof hd === "string" ? hd.toLowerCase() : String(hd),
+                deg: typeof hd === "number" ? hd : ({ n: 0, nne: 22.5, ne: 45, ene: 67.5, e: 90, ese: 112.5, se: 135, sse: 157.5, s: 180, ssw: 202.5, sw: 225, wsw: 247.5, w: 270, wnw: 292.5, nw: 315, nnw: 337.5 }[hd.toLowerCase()] ?? 180),
+              }))
+            : n === 4 ? [{ label: "s", deg: 180 }, { label: "w", deg: 270 }, { label: "n", deg: 0 }, { label: "e", deg: 90 }]
+            : n === 8 ? [{ label: "s", deg: 180 }, { label: "sw", deg: 225 }, { label: "w", deg: 270 }, { label: "nw", deg: 315 }, { label: "n", deg: 0 }, { label: "ne", deg: 45 }, { label: "e", deg: 90 }, { label: "se", deg: 135 }]
+            : n === 16 ? COMPASS.map((label, i) => ({ label, deg: i * 22.5 }))
+            : Array.from({ length: Number(n) || 8 }, (_, i) => ({ label: String(i), deg: (i * 360) / (Number(n) || 8) }));
+          const animated = typeof frames === "number" && frames > 1;
+          const names: string[] = [];
+          for (const d of dirs) {
+            const aname = `${name}_${d.label}`;
+            names.push(aname);
+            const item: Op = { __op: true, name: "model3d", args: [loaded, { ...renderOpts, heading: d.deg }], loc };
+            const baseOpts: Record<string, unknown> = {
+              w, h, pivot,
+              ...(assetOutline !== undefined && assetOutline !== "self" ? { outline: assetOutline } : {}),
+              ...(selout !== undefined ? { selout } : {}),
+              ...(floor !== undefined ? { floor } : {}),
+              ...(loop !== undefined ? { loop } : {}),
+            };
+            if (assetOutline === "self") (item.args[1] as Model3DRenderOpts).outline = "self";
+            if (animated) define("anim", aname, [{ ...baseOpts, frames, fps }, item]);
+            else define("sprite", aname, [baseOpts, item]);
+          }
+          this.groups.set(this.qualify(name), { name: this.qualify(name), members: names.map((x) => this.qualify(x)), loc });
+        } catch (e) { throw wrap(e).within("model3d.turnaround", loc); }
+      },
+    });
     // ability(phases, opts) and emitter(opts): a spell's phases on the clock, and seeded particles (vfx.ts)
     env.ability = (phases: unknown, opts: unknown = {}) => {
       const loc = this.callerLoc();

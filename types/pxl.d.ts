@@ -458,6 +458,33 @@ declare global {
     /** for imported 3DGS .ply / mesh surfels: snap RGB to active palette (default true = OKLab nearest, "hue" = OKLab hue-locked, false keeps true RGB) */ palette?: boolean | "hue";
     pixel?: number; part?: string;
   }
+  /** Reusable loaded 3D model source (.glb, .obj, .stl) supporting static and skeletal/node-animated glTF 2.0 clips. */
+  interface PxModel3DSource {
+    readonly __model3d: true;
+    readonly path: string;
+    readonly clips: { name: string; duration: number }[];
+  }
+  /** Options for rendering external static or animated/skinned 3D models (.glb, .obj, .stl) directly to pixel art. */
+  interface PxModel3DRenderOpts {
+    clip?: string | number; t?: number; phase?: number; up?: "y" | "z";
+    heading?: string | number; yaw?: number; pitch?: number;
+    view?: string | { kind?: "side" | "top" | "iso"; yaw?: number; pitch?: number };
+    scale?: "fit" | "unit" | number; pad?: number; ppm?: number; at?: [number, number];
+    light?: [number, number, number]; tones?: number; dither?: number;
+    mats?: Record<string, string | PxColor[]>; palette?: boolean | "hue";
+    normals?: boolean; emit?: boolean; outline?: boolean | "self" | PxColor;
+    vote?: boolean; over?: boolean;
+  }
+  /** Options for converting external .glb/.obj/.stl models into native HD-2D mesh() faces (GPU-accelerated). */
+  interface PxModel3DFacesOpts {
+    clip?: string | number; t?: number; phase?: number; up?: "y" | "z";
+    scale?: "unit" | number; at?: [number, number, number]; yaw?: number;
+    mats?: Record<string, string | PxColor[]>; ramp?: string | PxColor[];
+  }
+  interface PxModel3DTurnaroundOpts extends PxModel3DRenderOpts {
+    w?: number; h?: number; n?: number; headings?: (string | number)[];
+    frames?: number; fps?: number; pivot?: PxPivot; selout?: boolean | number; floor?: string; loop?: boolean;
+  }
   /** sdf.scatter's options: on a material or where, how many a square meter, facing up, lit only, turned, sizes, the brush, tone steps, its material, seed, light, flutter. */
   interface PxScatterOpts {
     on?: string | string[]; where?: (p: PxV3, n: PxV3) => unknown; count?: number; up?: number; lit?: boolean; orient?: "normal" | "up" | number[];
@@ -936,6 +963,8 @@ declare global {
     volume(density: PxDensity, opts?: PxVolumeOpts): void;
     /** Gaussian splats (or a field or density made splats now) rasterized to pixel art, the nearest first. */
     splats(set: PxSplats | PxSdf | PxDensity, opts?: PxSplatOpts): void;
+    /** Render a static or animated/skinned .glb/.obj/.stl directly to pixel art with depth, OpenGL normals (_n.png), and emission (_e.png). */
+    model3d(src: PxModel3DSource, opts?: PxModel3DRenderOpts): void;
     /** Hand-drawn pixel art pinned (or wrapped) on a field's surface, crisp in any camera, after the surface(). */
     decal(name: string, opts?: PxDecalOpts): void;
     /** A world drawn through a view: its solids, their details and decals, its air. */
@@ -1167,6 +1196,13 @@ declare global {
   function volume(density: PxDensity, opts?: PxVolumeOpts): PxOp;
   /** Gaussian splats rasterized to pixel art (experimental). */
   function splats(set: PxSplats | PxSdf | PxDensity, opts?: PxSplatOpts): PxOp;
+  /** Render static or animated/skinned .glb/.obj/.stl models directly into pixel art (+ _n.png + _e.png), generate multi-direction turnarounds, or convert into GPU-accelerated HD-2D mesh() faces. */
+  const model3d: {
+    (src: string | PxModel3DSource, opts?: PxModel3DRenderOpts): PxOp;
+    load(path: string, opts?: { up?: "y" | "z"; clip?: string | number; t?: number; phase?: number }): PxModel3DSource;
+    faces(src: string | PxModel3DSource, opts?: PxModel3DFacesOpts): { faces: PxFace[]; mats: Record<string, PxMaterial> };
+    turnaround(name: string, src: string | PxModel3DSource, opts?: PxModel3DTurnaroundOpts): void;
+  };
   /** Hand-drawn pixel art pinned (or wrapped) on a field's surface. */
   function decal(name: string, opts?: PxDecalOpts): PxOp;
   /** A world3d(...) drawn through a view. */
@@ -1219,7 +1255,7 @@ declare global {
     /** the field as a mesh by surface nets, cells `size` m */
     mesh(f: PxSdf, o: { size: number | number[]; clock?: PxClock }): PxMesh3;
     /** splats from a field's surface, a density's inside, an imported 3DGS .ply file, or surfel-sampled from a .glb/.gltf/.obj/.stl 3D model (path relative to the art file) */
-    splats(f: PxSdf | PxDensity | string, o?: { spacing?: number; size?: number; seed?: number; light?: number[]; thickness?: number; clock?: PxClock; scale?: number | "unit"; up?: "y" | "z"; minOpacity?: number; max?: number }): PxSplats;
+    splats(f: PxSdf | PxDensity | string, o?: { spacing?: number; size?: number; seed?: number; light?: number[]; thickness?: number; clock?: PxClock; scale?: number | "unit"; up?: "y" | "z"; clip?: string | number; t?: number; phase?: number; minOpacity?: number; max?: number }): PxSplats;
     /** details scattered on a field's surface, drawn as pixel-art brushes by splats() */
     scatter(f: PxSdf, o?: PxScatterOpts): PxSplats;
   };

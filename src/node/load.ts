@@ -12,7 +12,7 @@ import type { Palette } from "../core/palette.ts";
 import { Project, type ProjectOptions } from "../core/project.ts";
 import { Sdf } from "../core/sdf.ts";
 import { decodePng } from "./png.ts";
-import { type ModelSplatOpts, loadModel3d, sampleModelSplats } from "./model3d.ts";
+import { type ModelSplatOpts, loadModelSource, sampleModelSplats } from "./model3d.ts";
 import { diskOf, sha1 } from "./store.ts";
 import "./pure.ts"; // (pure(): the bare scope its functions are rebuilt in)
 import "./threads.ts"; // (a pure field's march on more threads)
@@ -225,18 +225,30 @@ export function loadProject(file: string, opts: ProjectOptions = {}, read = (abs
       throw new PxError(`cannot read '${abs}'`);
     }
   };
-  p.model3dHook = (path, opts) => {
+  const modelCache = new Map<string, ReturnType<typeof loadModelSource>>();
+  p.model3dLoadHook = (path, opts) => {
     late();
     const abs = near(path);
-    try {
-      const bytes = readFileSync(abs);
-      p.addFile(abs);
-      seen.set(abs, sha1(bytes));
-    } catch {
-      throw new PxError(`cannot read '${abs}'`);
+    const o = (opts ?? {}) as { up?: "y" | "z"; clip?: string | number; t?: number; phase?: number };
+    const cacheKey = `${abs}|${o.up ?? ""}`;
+    let src = modelCache.get(cacheKey);
+    if (!src) {
+      try {
+        const bytes = readFileSync(abs);
+        p.addFile(abs);
+        seen.set(abs, sha1(bytes));
+      } catch {
+        throw new PxError(`cannot read '${abs}'`);
+      }
+      src = loadModelSource(abs, o.up ? { up: o.up } : {});
+      modelCache.set(cacheKey, src);
     }
+    return src;
+  };
+  p.model3dHook = (path, opts) => {
     const o = (opts ?? {}) as ModelSplatOpts;
-    const model = loadModel3d(abs, o.up ? { up: o.up } : {});
+    const src = p.model3dLoadHook!(path, o as Record<string, unknown>);
+    const model = src.eval({ up: o.up, clip: o.clip, t: o.t, phase: o.phase });
     return sampleModelSplats(model, o);
   };
   try { run(file); p.loaded(); } catch (e) { throw hiding(e, ctx, env); }
