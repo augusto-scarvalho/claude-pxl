@@ -565,6 +565,10 @@ declare global {
     decal(asset: string, point: PxV3, o?: { views?: PxDecalViews; up?: PxV3; on?: PxSdf; depth?: number; lit?: boolean | "surface"; glow?: boolean; mode?: "pin" | "wrap"; size?: number | "px"; snap?: boolean | number }): { decal: object };
     /** sdf.scatter's brushes on a field (strands, tufts), drawn on the figure before the line round it */
     scatter(field: PxSdf, o?: PxScatterOpts): { scatter: object };
+    /** scalp/shoulder-anchored procedural 3D hair or cloth strand with torso capsule collision push-out */
+    strand(root: PxV3 | "scalp" | "nape", pts: PxV3[], r0: number, r1?: number, paint?: PxPiece["paint"], opts?: { collide?: boolean; pad?: number; smooth?: number }): PxSdf;
+    /** shoulder-anchored 3D cape draped behind the shoulders with analytical torso capsule collision push-out */
+    cape(opts?: { width?: number; length?: number; sway?: number; trail?: number; lift?: number; thickness?: number; pad?: number; paint?: PxPiece["paint"]; ribs?: number }): PxSdf;
     screen(p: number[]): [number, number]; depth(p: number[]): number;
   }
   /** rig3d()'s body: figure(h, heads)'s lengths in px unless given; half the hips, the shoulders [forward, half the width, down]; the blocks' thickness. */
@@ -1075,13 +1079,19 @@ declare global {
    * light is in the picture's middle; `head` a views() set stamped on the head (`chin` a line under it).
    * `blocks`: the flat blocks too (bk_<move>_<dir>, or that prefix), to judge a move before painting.
    */
-  function rig3d(name: string, opts: { body?: PxBody; moves: Record<string, { frames: number; /** each frame's (100), or a list, a number a frame */ ms?: number | number[]; pose: (i: number, heading: number) => PxPose; dirs?: string[]; /** optional per-move compass headings overriding or restricting the rig's headings */ headings?: (string | number)[]; draw?: (c: PxCanvas, j: PxJoints, pose: PxPose) => void; /** optional per-move canvas size & pivot overriding the rig's */ w?: number; h?: number; pivot?: [number, number] }>;
+  function rig3d(name: string, opts: { body?: PxBody; moves: Record<string, { frames: number; /** each frame's (100), or a list, a number a frame */ ms?: number | number[]; pose: (i: number, heading: number) => PxPose; dirs?: string[]; /** optional per-move compass headings overriding or restricting the rig's headings */ headings?: (string | number)[]; draw?: (c: PxCanvas, j: PxJoints, pose: PxPose) => void; /** optional per-move canvas size & pivot overriding the rig's */ w?: number; h?: number; pivot?: [number, number]; /** detect peak hand-velocity projectile release frame and emit `data.release` in JSON */ release?: "auto" | "l" | "r" }>;
     n?: number; headings?: (string | number)[]; pitch?: number; w?: number; h?: number; pivot?: [number, number]; parts?: (j: PxJoints, pose: PxPose) => Record<string, PxPiece | PxSdf | { decal: object } | { scatter: object } | (PxPiece | PxSdf | { decal: object } | { scatter: object })[]>;
     mats?: Record<string, unknown>; light?: PxV3; outline?: boolean | PxColor; /** with ink: "dark", the line on the part behind its darkest tone, the ink only all round */ inner?: boolean | PxColor | "dark"; ink?: PxColor; surface?: Partial<PxSurfaceOpts>; /** a views() set stamped on the head, or (pose, j) => one: its set by the pose */ head?: string | ((pose: PxPose, j: PxJoints) => string); /** the parts kept over the head where nearer than it (array with prefix match, "depth" for per-pixel all parts, or { parts, mode: "part" | "pixel" }) */ over?: string[] | "depth" | { parts: string[]; mode?: "part" | "pixel" }; /** the line under the head; a head modeled: [key, the skin's ramp], under the jaw only */ chin?: PxColor | [PxColor, string]; blocks?: boolean | string; mirror?: boolean | "auto"; draw?: (c: PxCanvas, j: PxJoints, pose: PxPose) => void; /** the genre() its painted moves are made for */ genre?: string; /** what they are by its ink (character) */ category?: string; /** each heading's feet moved along the view's depth so the soles end on the row they do facing us */ soles?: boolean }): PxRig3d;
   namespace rig3d {
-    /** Solve a rig3d skeleton pose directly without registering assets: returns joints (pelvis, chest, head, legs, arms) plus limb/ball/sweep helpers. */
+    /** Solve a rig3d skeleton pose directly without registering assets: returns joints (pelvis, chest, head, legs, arms) plus limb/ball/sweep/strand/cape helpers. */
     function joints(body?: PxBody, pose?: PxPose, heading?: number): PxJoints;
+    /** Chain multiple moves with smooth pose blending, planted-foot grounding (z = 0, no foot skating), and separated root trajectory. */
+    function chain(moves: { frames: number; ms?: number | number[]; pose: ((fi: number, heading?: number) => PxPose) | PxPose[] }[], opts?: { blend?: number; pinFoot?: "auto" | "l" | "r" | false; ms?: number }): { frames: number; ms: number[]; pose(fi: number, heading?: number): PxPose; root(fi: number, heading?: number): [number, number] };
+    /** Detect peak hand-socket velocity release frame `{ releaseFrame, hand, pos, vel, speed }` for projectile spawning. */
+    function release(body: PxBody | undefined, move: { frames: number; pose: ((fi: number, heading?: number) => PxPose) | PxPose[] }, opts?: { hand?: "auto" | "l" | "r"; heading?: number }): { releaseFrame: number; hand: "l" | "r"; pos: PxV3; vel: PxV3; speed: number };
   }
+  /** Retarget a Biovision Hierarchy (.bvh) file, inline BVH text, or skeleton JSON `{ fps?, frames }` into grounded `rig3d` `Pose[]` moves. */
+  function bvh(src: string | { fps?: number; up?: "y" | "z"; frames: { hips?: PxV3; pelvis?: PxV3; chest?: PxV3; head?: PxV3; handL?: PxV3; handR?: PxV3; footL?: PxV3; footR?: PxV3 }[] }, opts?: { body?: PxBody; frames?: number; range?: [number, number]; up?: "y" | "z"; ground?: boolean; keepRoot?: boolean }): { frames: number; fps: number; ms: number; poses: PxPose[]; root: [number, number][]; pose(fi: number): PxPose };
   /**
    * Hand-drawn views of a thing (a head), named by the compass ({ s, sw, w, nw, n }: grids, rows, or items):
    * a sprite each, pivoted on its `anchor` pixel ([col, row], per view or one for all; "center", "bottom"),

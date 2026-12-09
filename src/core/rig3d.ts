@@ -150,6 +150,10 @@ export interface Joints {
   decal(asset: string, point: V3, o?: { views?: DecalViews; up?: V3; on?: Sdf; lit?: boolean | "surface"; glow?: boolean; depth?: number; mode?: "pin" | "wrap"; size?: number | "px"; snap?: boolean | number }): DecalPiece;
   /** brushes scattered on a field (sdf.scatter's: tufts, strands), drawn on the figure before its line round */
   scatter(field: Sdf, o?: Record<string, unknown>): ScatterPiece;
+  /** scalp/shoulder-anchored procedural 3D hair or cloth strand with torso capsule collision push-out */
+  strand(root: V3 | "scalp" | "nape", pts: V3[], r0: number, r1?: number, paint?: unknown, opts?: { collide?: boolean; pad?: number; smooth?: number }): Sdf;
+  /** shoulder-anchored 3D cape draped behind the shoulders with analytical torso capsule collision push-out across all 8 headings */
+  cape(opts?: { width?: number; length?: number; sway?: number; trail?: number; lift?: number; thickness?: number; pad?: number; paint?: unknown; ribs?: number }): Sdf;
 }
 /** A sweep's shape: `keep(h, a)` which of it there is (a cloak open in front), `shift(h)` the way that height of it is carried off the axis (trailing), `shell` half its thickness (a cloth; none: solid), `paint` as a piece's. */
 export interface SweepOpts { keep?: (h: number, a: number) => unknown; shift?: (h: number) => number[]; shell?: number; paint?: unknown }
@@ -313,6 +317,102 @@ export function jointsOf(B: Body, p: Pose, heading: number): Joints {
       let f = sdf.union(fields, uo?.smooth !== undefined ? { smooth: uo.smooth } : {});
       if (uo?.part !== undefined) f = f.part(uo.part);
       if (ramps.size) UNION_RAMPS.set(f, [...ramps]);
+      return f;
+    },
+    strand: (root, pts, r0, r1 = r0 * 0.5, paint, so = {}) => {
+      if (!Array.isArray(pts) || !pts.length) throw new PxError("j.strand(root, pts, r0, r1?, paint?, opts?): needs a non-empty array of offsets/points");
+      if (!(r0 > 0) || !(r1 >= 0)) throw new PxError(`j.strand: radii must be > 0, got ${r0}, ${r1}`);
+      const collide = so.collide !== false;
+      const pad = so.pad ?? 0.6;
+      const smooth = so.smooth ?? 0.5;
+      const origin: V3 = root === "scalp"
+        ? add(head, mul(UP, B.r.head * 0.72))
+        : root === "nape"
+        ? add(add(head, mul(hd.f, -B.r.head * 0.88)), mul(UP, -B.r.head * 0.35))
+        : v3(root, "j.strand: root");
+      const torsoR = Math.max(B.r.body[0], B.r.body[1]) + pad;
+      const pushOut = (pt: V3, rad: number): V3 => {
+        if (!collide) return pt;
+        const ab = sub(chest, pelvis);
+        const ab2 = dot(ab, ab) || 1e-9;
+        const u = Math.max(0, Math.min(1, dot(sub(pt, pelvis), ab) / ab2));
+        const closest = add(pelvis, mul(ab, u));
+        const diff = sub(pt, closest);
+        const dist = len(diff);
+        const minDist = torsoR + rad;
+        if (dist >= minDist) return pt;
+        const outDir = dist > 1e-4 ? mul(diff, 1 / dist) : unit(mul(sh.f, -1));
+        return add(closest, mul(outDir, minDist));
+      };
+      const chain: V3[] = [origin];
+      for (let i = 0; i < pts.length; i++) {
+        const off = v3(pts[i], `j.strand: pts[${i}]`);
+        // Interpret points as [forward, right, up] offsets from root in head/shoulder frame
+        const worldPt = local(origin, root === "scalp" || root === "nape" ? hd : sh, off[0], off[1], off[2]);
+        const frac = (i + 1) / pts.length;
+        const rAt = r0 + (r1 - r0) * frac;
+        chain.push(pushOut(worldPt, rAt));
+      }
+      const segs: Sdf[] = [];
+      for (let i = 0; i + 1 < chain.length; i++) {
+        const fa = i / (chain.length - 1), fb = (i + 1) / (chain.length - 1);
+        const ra = Math.max(0.25, r0 + (r1 - r0) * fa);
+        const rb = Math.max(0.25, r0 + (r1 - r0) * fb);
+        segs.push(sdf.capsule(chain[i], chain[i + 1], ra, rb));
+      }
+      let f = segs.length === 1 ? segs[0] : sdf.union(segs, { smooth });
+      const ptSpec = paintOf(paint, "j.strand");
+      if (typeof ptSpec === "string") f = f.mat(ptSpec);
+      return f;
+    },
+    cape: (co = {}) => {
+      const length = co.length ?? B.torso + B.hip * 0.65;
+      const width = co.width ?? B.shoulders[1] * 2.1;
+      const sway = co.sway ?? 0;
+      const trail = co.trail ?? 2.2;
+      const lift = co.lift ?? 0;
+      const thick = co.thickness ?? 0.9;
+      const pad = co.pad ?? 0.7;
+      const ribs = Math.max(3, Math.min(7, Math.round(co.ribs ?? 5)));
+      const torsoR = Math.max(B.r.body[0], B.r.body[1]) + pad;
+      const pushBack = (pt: V3): V3 => {
+        const ab = sub(chest, pelvis);
+        const ab2 = dot(ab, ab) || 1e-9;
+        const u = Math.max(0, Math.min(1, dot(sub(pt, pelvis), ab) / ab2));
+        const closest = add(pelvis, mul(ab, u));
+        const diff = sub(pt, closest);
+        const dist = len(diff);
+        const minDist = torsoR + thick;
+        if (dist >= minDist) return pt;
+        const dir = dist > 1e-4 ? mul(diff, 1 / dist) : unit(mul(sh.f, -1));
+        return add(closest, mul(dir, minDist));
+      };
+      // Anchor across left..right shoulder collar behind chest and sweep vertical cloth strips down
+      const segs: Sdf[] = [];
+      const steps = 4;
+      for (let ri = 0; ri < ribs; ri++) {
+        const uLat = ribs > 1 ? (ri / (ribs - 1)) * 2 - 1 : 0; // -1 (left) .. +1 (right)
+        const shRoot = add(
+          add(chest, mul(sh.r, uLat * width * 0.45)),
+          add(mul(sh.f, -(B.r.body[1] * 0.78)), mul(UP, -0.5)),
+        );
+        const pts: V3[] = [shRoot];
+        for (let s = 1; s <= steps; s++) {
+          const frac = s / steps;
+          const flare = 1 + 0.35 * frac;
+          const lat = uLat * width * 0.48 * flare + sway * frac * frac;
+          const back = -(B.r.body[1] * 0.85 + trail * frac * frac);
+          const dz = -(length * frac) + lift * frac * frac;
+          const raw = add(add(chest, mul(sh.r, lat)), add(mul(sh.f, back), mul(UP, Math.max(-chest[2] + 0.8, dz))));
+          pts.push(pushBack(raw));
+        }
+        for (let s = 0; s < steps; s++) {
+          segs.push(sdf.capsule(pts[s], pts[s + 1], thick, thick * 1.05));
+        }
+      }
+      let f = sdf.union(segs, { smooth: 1.1 });
+      const ptSpec = paintOf(co.paint, "j.cape");
+      if (typeof ptSpec === "string") f = f.mat(ptSpec);
       return f;
     },
   };
@@ -645,4 +745,196 @@ export function byHeading(names: string[], heading: unknown, who: string): strin
   }
   if (!best) throw new PxError(`heading: '${who}' has no members named by the compass (${who}_n, ${who}_ne, ...): it has ${names.slice(0, 4).join(", ")}${names.length > 4 ? ", ..." : ""}`);
   return best;
+}
+
+// ---------------------------------------------------------------- Wave 25: Combo chaining, foot grounding & auto-release projectile metadata
+
+export interface MoveSpec {
+  frames: number;
+  ms?: number | number[];
+  pose: ((fi: number, heading: number) => Pose) | Pose[];
+}
+
+export interface ChainMovesOpts {
+  /** Number of transition blend frames between consecutive moves (default 2). */
+  blend?: number;
+  /** Pin planted stance foot (lift <= 0.25) to z = 0 without skating across transitions ("auto" | "l" | "r" | false, default "auto"). */
+  pinFoot?: "auto" | "l" | "r" | false;
+  /** Default ms per frame when a move omits ms (default 100). */
+  ms?: number;
+}
+
+export interface ChainedMove {
+  frames: number;
+  ms: number[];
+  pose: (fi: number, heading?: number) => Pose;
+  /** Separated horizontal root trajectory `[forward, right]` in px per frame. */
+  root: (fi: number, heading?: number) => [number, number];
+}
+
+function lerpNum(a: number | undefined, b: number | undefined, t: number, def = 0): number {
+  const va = a ?? def, vb = b ?? def;
+  return va + (vb - va) * t;
+}
+
+function blendPose(a: Pose, b: Pose, t: number, pinIdx: number): Pose {
+  const s = t * t * (3 - 2 * t); // smoothstep
+  const af = a.feet ?? [[0, -2], [0, 2]], bf = b.feet ?? [[0, -2], [0, 2]];
+  const al = a.lift ?? [0, 0], bl = b.lift ?? [0, 0];
+  const ah = a.hands ?? [[0, -2, -6], [0, 2, -6]], bh = b.hands ?? [[0, -2, -6], [0, 2, -6]];
+  const ash = a.shift ?? [0, 0], bsh = b.shift ?? [0, 0];
+  const feet: number[][] = [
+    [lerpNum(af[0][0], bf[0][0], s), lerpNum(af[0][1], bf[0][1], s)],
+    [lerpNum(af[1][0], bf[1][0], s), lerpNum(af[1][1], bf[1][1], s)],
+  ];
+  const lift: number[] = [lerpNum(al[0], bl[0], s), lerpNum(al[1], bl[1], s)];
+  let shift: [number, number] = [lerpNum(ash[0], bsh[0], s), lerpNum(ash[1], bsh[1], s)];
+
+  // Foot grounding: lock pinned stance foot at z = 0 and prevent horizontal world skating during transition
+  if (pinIdx === 0 || pinIdx === 1) {
+    lift[pinIdx] = 0;
+    const anchorFwd = af[pinIdx][0] + ash[0];
+    const anchorRt = af[pinIdx][1] + ash[1];
+    // Adjust feet[pinIdx] so world position (feet + shift) stays anchored on the planted contact point
+    feet[pinIdx] = [anchorFwd - shift[0], anchorRt - shift[1]];
+  }
+
+  return {
+    feet,
+    lift,
+    down: lerpNum(a.down, b.down, s),
+    rise: lerpNum(a.rise, b.rise, s),
+    lean: lerpNum(a.lean, b.lean, s),
+    tilt: lerpNum(a.tilt, b.tilt, s),
+    turn: lerpNum(a.turn, b.turn, s),
+    twist: lerpNum(a.twist, b.twist, s),
+    head: lerpNum(a.head, b.head, s),
+    hands: [
+      [lerpNum(ah[0][0], bh[0][0], s), lerpNum(ah[0][1], bh[0][1], s), lerpNum(ah[0][2], bh[0][2], s)],
+      [lerpNum(ah[1][0], bh[1][0], s), lerpNum(ah[1][1], bh[1][1], s), lerpNum(ah[1][2], bh[1][2], s)],
+    ],
+    shift,
+    ...(a.elbow !== undefined ? { elbow: a.elbow } : b.elbow !== undefined ? { elbow: b.elbow } : {}),
+  };
+}
+
+/**
+ * Chain multiple rig3d combat/locomotion moves into one continuous sequence with smooth pose blending,
+ * planted-foot grounding (z = 0, zero horizontal skating), and separated root trajectory.
+ */
+export function chainMoves(moves: MoveSpec[], opts: ChainMovesOpts = {}): ChainedMove {
+  if (!Array.isArray(moves) || !moves.length) throw new PxError("rig3d.chain(moves, opts?): needs a non-empty array of moves");
+  const blend = Math.max(0, Math.round(opts.blend ?? 2));
+  const pinFoot = opts.pinFoot ?? "auto";
+  const defMs = opts.ms ?? 100;
+
+  const evalMove = (m: MoveSpec, fi: number, heading = 180): Pose =>
+    Array.isArray(m.pose) ? m.pose[Math.max(0, Math.min(m.pose.length - 1, fi))] : m.pose(fi, heading);
+  const moveMs = (m: MoveSpec, fi: number): number =>
+    Array.isArray(m.ms) ? (m.ms[fi] ?? defMs) : (m.ms ?? defMs);
+
+  // Build flat segment table: { kind: "move" | "blend", ... }
+  type Slot =
+    | { kind: "move"; mi: number; fi: number; ms: number }
+    | { kind: "blend"; from: number; to: number; t: number; ms: number };
+  const slots: Slot[] = [];
+  for (let mi = 0; mi < moves.length; mi++) {
+    const m = moves[mi];
+    if (!(Number.isInteger(m.frames) && m.frames >= 1)) throw new PxError(`rig3d.chain: move[${mi}].frames must be >= 1`);
+    for (let fi = 0; fi < m.frames; fi++) slots.push({ kind: "move", mi, fi, ms: moveMs(m, fi) });
+    if (mi + 1 < moves.length && blend > 0) {
+      const bMs = Math.round((moveMs(m, m.frames - 1) + moveMs(moves[mi + 1], 0)) * 0.5);
+      for (let bi = 0; bi < blend; bi++) {
+        slots.push({ kind: "blend", from: mi, to: mi + 1, t: (bi + 1) / (blend + 1), ms: bMs });
+      }
+    }
+  }
+
+  const poseAt = (rawFi: number, heading = 180): Pose => {
+    const fi = ((Math.floor(rawFi) % slots.length) + slots.length) % slots.length;
+    const sl = slots[fi];
+    if (sl.kind === "move") return evalMove(moves[sl.mi], sl.fi, heading);
+    const pA = evalMove(moves[sl.from], moves[sl.from].frames - 1, heading);
+    const pB = evalMove(moves[sl.to], 0, heading);
+    let pinIdx = -1;
+    if (pinFoot === "l") pinIdx = 0;
+    else if (pinFoot === "r") pinIdx = 1;
+    else if (pinFoot === "auto") {
+      const lA = pA.lift ?? [0, 0];
+      if (lA[0] <= 0.25 && lA[0] <= lA[1]) pinIdx = 0;
+      else if (lA[1] <= 0.25) pinIdx = 1;
+    }
+    return blendPose(pA, pB, sl.t, pinIdx);
+  };
+
+  return {
+    frames: slots.length,
+    ms: slots.map((s) => s.ms),
+    pose: poseAt,
+    root: (fi: number, heading = 180): [number, number] => {
+      const sh = poseAt(fi, heading).shift;
+      return sh ? [sh[0], sh[1]] : [0, 0];
+    },
+  };
+}
+
+export interface ReleaseInfo {
+  releaseFrame: number;
+  hand: "l" | "r";
+  pos: V3;
+  vel: V3;
+  speed: number;
+}
+
+/**
+ * Detect the peak hand-socket velocity frame across a rig3d move (`release: "auto" | "l" | "r"`),
+ * returning `{ releaseFrame, hand, pos, vel, speed }` so game engines can spawn projectiles accurately.
+ */
+export function detectRelease(
+  body: Body | Record<string, unknown>,
+  move: { frames: number; pose: ((fi: number, heading: number) => Pose) | Pose[] },
+  opts: { hand?: "auto" | "l" | "r"; heading?: number } = {},
+): ReleaseInfo {
+  const B = "thigh" in body && "upper" in body ? (body as Body) : bodyOf(body as Record<string, unknown>);
+  const heading = opts.heading ?? 180;
+  const want = opts.hand ?? "auto";
+  const n = Math.max(1, move.frames);
+  const evalP = (fi: number) => Array.isArray(move.pose) ? move.pose[Math.min(fi, move.pose.length - 1)] : move.pose(fi, heading);
+
+  const handsL: V3[] = [], handsR: V3[] = [];
+  for (let f = 0; f < n; f++) {
+    const j = jointsOf(B, evalP(f), heading);
+    handsL.push(j.arms[0].hand);
+    handsR.push(j.arms[1].hand);
+  }
+
+  let bestFrame = 0, bestHand: "l" | "r" = want === "l" ? "l" : "r", bestSpeed = -1;
+  let bestPos: V3 = bestHand === "l" ? handsL[0] : handsR[0];
+  let bestVel: V3 = [0, 0, 0];
+
+  const evalSide = (side: "l" | "r", arr: V3[]) => {
+    for (let f = 0; f < n; f++) {
+      const prev = arr[f > 0 ? f - 1 : 0];
+      const cur = arr[f];
+      const v: V3 = f > 0 ? sub(cur, prev) : (n > 1 ? sub(arr[1], cur) : [0, 0, 0]);
+      const sp = len(v);
+      if (sp > bestSpeed + 1e-6) {
+        bestSpeed = sp;
+        bestFrame = f;
+        bestHand = side;
+        bestPos = cur;
+        bestVel = v;
+      }
+    }
+  };
+  if (want === "l" || want === "auto") evalSide("l", handsL);
+  if (want === "r" || want === "auto") evalSide("r", handsR);
+
+  return {
+    releaseFrame: bestFrame,
+    hand: bestHand,
+    pos: [+bestPos[0].toFixed(2), +bestPos[1].toFixed(2), +bestPos[2].toFixed(2)],
+    vel: [+bestVel[0].toFixed(2), +bestVel[1].toFixed(2), +bestVel[2].toFixed(2)],
+    speed: +bestSpeed.toFixed(2),
+  };
 }

@@ -1990,12 +1990,12 @@ High-ROI ideas extracted from auditing 20 external 3D, pixel-art, motion, and ag
 
 ### Medium ROI (Ergonomics, Scene Life & Engine Integrations)
 
-- [ ] **Combat & Rig Ergonomics in `rig3d` / `lib/characters/kit.px.js`** *(inspired by `spritecast`, `NVlabs/motionbricks`, `NVIDIA Kimodo`, `NVlabs/USDCraft`)*:
-  - **Combo chaining + foot grounding**: helper to blend the ending pose of move A into the start of move B while pinning the planted foot (`z = 0`), plus separating root trajectory from body pose to eliminate foot-skating.
-  - **Auto-release projectile metadata**: detect peak hand-socket velocity frame (`until: "auto"`) and emit `{ releaseFrame, pos, vel }` in sheet JSON for game engines to spawn projectiles accurately.
-  - **Pose stress-test (`kit.stressTest(partSpec)`)**: auto-render any new headwear/garment/weapon across 6 extreme poses (`idle`, `walk`, `highkick`, `uppercut`, `crouch`, `mount`) and flag clipping/gaps in one command.
-  - **Scalp/shoulder-anchored hair & capes** *(principle from `SAFE-Hair`)*: anchor procedural 3D hair/cloak strands to canonical skull/shoulder roots with torso collision bounds so they never clip through the chest across 8 headings.
-  - **Optional `.bvh` / skeleton JSON → `rig3d` `Pose` importer**: lightweight pure-Node converter letting external mocap or Kimodo/MotionBricks trajectories drive `rig3d` keyframes.
+- [x] **Wave 25 — Combat & Rig Ergonomics in `rig3d` / `lib/characters/kit.px.js`** *(inspired by `spritecast`, `NVlabs/motionbricks`, `NVIDIA Kimodo`, `NVlabs/USDCraft`)*:
+  - **Combo chaining + foot grounding (`rig3d.chain()`)**: blends move A end pose into move B start pose across `blend` transition frames while pinning the planted foot (`z = 0`, zero horizontal skating) and separating `.root(fi)` trajectory.
+  - **Auto-release projectile metadata (`rig3d.release()` + move `release: "auto" | "l" | "r"`)**: detects peak hand-socket velocity frame and writes `{ releaseFrame, hand, pos, vel, speed }` into `data.release` in sheet JSON.
+  - **Pose stress-test (`kit.stressTest(name, spec, opts?)`)**: renders any new headwear/garment/weapon across 6 extreme poses (`idle`, `walk`, `highkick`, `uppercut`, `dodge`, `downed`) into a labelled contact-sheet sprite `<name>` with compatibility checks.
+  - **Scalp/shoulder-anchored hair & capes (`j.strand()`, `j.cape()`)** *(principle from `SAFE-Hair`)*: anchors procedural 3D hair strands and shoulder capes with analytical torso capsule collision push-out so they never clip through the chest across 8 headings.
+  - **Pure-Node `.bvh` / skeleton JSON → `rig3d` `Pose` importer (`src/core/bvh.ts`, `bvh()`)**: parses standard BVH hierarchies + Euler channels and skeleton JSON trajectories into grounded `rig3d` `Pose[]` moves with separated root trajectories.
 - [x] **Wave 24 — Persistent Ground Consequences & Living Atmosphere** *(inspired by `shapeshift-labs-ink-studio`, `invertedworld/coast`)*:
   - **Accumulated ground marks (`groundMarks()`)**: deterministic, seekable persistent footprints, weapon drags, scorch marks (with hot fresh ember `img.emit`), splashes, and craters carried across loop frames in 2D scenes and HD-2D `perspective()` floors (`src/core/atmosphere.ts`).
   - **Looping ambient fauna (`critters()`)**: seamless integer-harmonic looping primitive (`"butterfly"`, `"bird"`, `"firefly"` with auto-`img.emit`, `"fish"`) matching `clouds()` and `plume()`.

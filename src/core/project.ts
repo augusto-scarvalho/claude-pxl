@@ -7,7 +7,8 @@ import { solid } from "./solids.ts";
 import { model, turnFaces, turnPoint } from "./mesh.ts";
 import { type Clock, type Compiled, Sdf, type V3, bare, boundsOf, compile, isEmpty, sdf } from "./sdf.ts";
 import { COMPASS, clocksOf, contactOf, headingsOf, mirrorSymmetric, topOf, turnLight, turnViews } from "./turnaround.ts";
-import { BLOCK_MATS, type Body, type Joints, type Pose, blocksOf, bodyOf, byHeading, gait, ik3, jointsOf, partsOf, solesOf, turned } from "./rig3d.ts";
+import { BLOCK_MATS, type Body, type ChainMovesOpts, type Joints, type MoveSpec, type Pose, blocksOf, bodyOf, byHeading, chainMoves, detectRelease, gait, ik3, jointsOf, partsOf, solesOf, turned } from "./rig3d.ts";
+import { type BvhRetargetOpts, type SkeletonJsonClip, bvhToPoses, parseBvh } from "./bvh.ts";
 import { type GpuBatchItem, SURFACE_OPTS, type SurfaceOpts, VOXEL_OPTS, collectSurfaceRays, preMarchBatch, projection, spread, surfaceSize } from "./surface.ts";
 import { Mesh3, Voxels, surfaceNets, voxelize } from "./grids.ts";
 import { parsePlySplats } from "./files3d.ts";
@@ -1356,20 +1357,22 @@ export class Project implements BuildCtx {
             overSpec = { parts: (o.over as { parts: string[] }).parts, pixel: (o.over as { mode?: string }).mode === "pixel" };
           } else throw new PxError(`rig3d: over names the parts kept over the head where they are nearer than it (["axe", "tail"], "depth", or { parts: [...], mode?: "part" | "pixel" }), got ${JSON.stringify(o.over)}`);
         }
-        if (!isPlainObject(o.moves) || !Object.keys(o.moves).length) throw new PxError("rig3d: moves is { walk: { frames, ms, pose: (i, heading) => pose, dirs?, headings?, draw?, w?, h?, pivot? }, ... }");
+        if (!isPlainObject(o.moves) || !Object.keys(o.moves).length) throw new PxError("rig3d: moves is { walk: { frames, ms, pose: (i, heading) => pose, dirs?, headings?, draw?, w?, h?, pivot?, release? }, ... }");
         const rawMoves = Object.entries(o.moves).map(([m, M]) => {
-          if (!isPlainObject(M)) throw new PxError(`rig3d: move '${m}' is { frames, ms, pose, dirs?, headings?, draw?, w?, h?, pivot? }`);
-          checkKeys(`rig3d move '${m}'`, M, ["frames", "ms", "pose", "dirs", "headings", "draw", "w", "h", "pivot"]);
-          const { frames, ms = 100, pose, dirs, headings: mHeadings, draw, w: mw, h: mh, pivot: mpv } = M as { frames?: number; ms?: number | number[]; pose?: unknown; dirs?: unknown; headings?: unknown; draw?: unknown; w?: number; h?: number; pivot?: number[] };
+          if (!isPlainObject(M)) throw new PxError(`rig3d: move '${m}' is { frames, ms, pose, dirs?, headings?, draw?, w?, h?, pivot?, release? }`);
+          checkKeys(`rig3d move '${m}'`, M, ["frames", "ms", "pose", "dirs", "headings", "draw", "w", "h", "pivot", "release", "root", "poses", "fps"]);
+          const { frames, ms = 100, pose, dirs, headings: mHeadings, draw, w: mw, h: mh, pivot: mpv, release } = M as { frames?: number; ms?: number | number[]; pose?: unknown; dirs?: unknown; headings?: unknown; draw?: unknown; w?: number; h?: number; pivot?: number[]; release?: unknown };
           if (!(Number.isInteger(frames) && frames! >= 1) || !(Array.isArray(ms) ? ms.length === frames && ms.every((v) => v > 0) : ms > 0) || typeof pose !== "function" || (draw !== undefined && typeof draw !== "function"))
-            throw new PxError(`rig3d: move '${m}' is { frames (a whole number), ms (each frame's, or a list, a number a frame: [60, 40, 60, 80]), pose: (i, heading) => pose, dirs?, headings?, draw?, w?, h?, pivot? }, got ${JSON.stringify(M)}`);
+            throw new PxError(`rig3d: move '${m}' is { frames (a whole number), ms (each frame's, or a list, a number a frame: [60, 40, 60, 80]), pose: (i, heading) => pose, dirs?, headings?, draw?, w?, h?, pivot?, release? }, got ${JSON.stringify(M)}`);
+          if (release !== undefined && release !== "auto" && release !== "l" && release !== "r")
+            throw new PxError(`rig3d: move '${m}' release must be "auto", "l", or "r", got ${JSON.stringify(release)}`);
           if ((mw !== undefined && !(Number.isInteger(mw) && mw > 0)) || (mh !== undefined && !(Number.isInteger(mh) && mh > 0))
             || (mpv !== undefined && !(Array.isArray(mpv) && mpv.length === 2 && mpv.every(Number.isInteger))))
             throw new PxError(`rig3d: move '${m}' w, h and pivot must be whole numbers, got ${JSON.stringify({ w: mw, h: mh, pivot: mpv })}`);
           if (dirs !== undefined && mHeadings !== undefined) throw new PxError(`rig3d: move '${m}': give either dirs (subset of rig headings) or headings (custom headings), not both`);
           if (dirs !== undefined && !(Array.isArray(dirs) && dirs.every((d) => H.some((h) => h.name === d)))) throw new PxError(`rig3d: move '${m}''s dirs are some of its headings (${H.map((h) => h.name).join(", ")}), got ${JSON.stringify(dirs)}`);
           const heads = mHeadings !== undefined ? headingsOf(8, mHeadings, false) : H.filter((h) => !dirs || (dirs as string[]).includes(h.name));
-          return { m, frames: frames!, ms, posed: pose as (i: number, h: number) => Pose, heads, draw: draw as ((c: Canvas, j: Joints, p: Pose) => void) | undefined, w: mw, h: mh, pivot: mpv as [number, number] | undefined };
+          return { m, frames: frames!, ms, posed: pose as (i: number, h: number) => Pose, heads, draw: draw as ((c: Canvas, j: Joints, p: Pose) => void) | undefined, w: mw, h: mh, pivot: mpv as [number, number] | undefined, release: release as "auto" | "l" | "r" | undefined };
         });
         // soles: every pose's feet moved by its heading's share (rig3d.ts solesOf), including any per-move custom headings
         const allDegs = [...new Set([...H.map((hd) => hd.deg), ...rawMoves.flatMap((m) => m.heads.map((hd) => hd.deg))])];
@@ -1592,7 +1595,7 @@ export class Project implements BuildCtx {
           const ms = moveSize(M), [px, py] = ms.pivot, at = [px + 0.5, py + 0.5];
           const pKey = stillRig && stillHook(M.draw) && c.ox === 0 && c.oy === 0 && c.img.w === ms.w && c.img.h === ms.h
             ? canonPose(p) : undefined;
-          const cacheKey = pKey !== undefined ? `${flat ? 1 : 0}|${deg}|${ms.w}x${ms.h}@${px},${py}|${M.draw ? M.m : ""}|${pKey}` : undefined;
+          const cacheKey = pKey !== undefined && !M.release ? `${flat ? 1 : 0}|${deg}|${ms.w}x${ms.h}@${px},${py}|${M.draw ? M.m : ""}|${pKey}` : undefined;
           if (cacheKey !== undefined) {
             const hit = poseCache.get(cacheKey);
             if (hit) {
@@ -1712,6 +1715,10 @@ export class Project implements BuildCtx {
             if (clipped.length) this.warn(`rig3d: '${name}' (${M.m}): pose clipped at ${clipped.join(", ")} of its ${W}x${Hh} frame; widen w/h or omit them to auto-size`, loc);
           }
           if (p.air === true) c.setData({ air: true });
+          if (M.release) {
+            const rel = detectRelease(B, M, { hand: M.release, heading: deg });
+            if (c.frame === rel.releaseFrame) c.setData({ release: rel });
+          }
           const own = M.draw && !flat && o.category !== undefined ? c.img.data.slice() : undefined;
           M.draw?.(c, j, p);
           const held = own && c.img.data.slice();
@@ -1832,7 +1839,43 @@ export class Project implements BuildCtx {
           return jointsOf(bodyOf((body ?? {}) as Record<string, unknown>), pose as Pose, heading);
         } catch (e) { throw wrap(e).within("rig3d.joints", this.callerLoc()); }
       },
+      chain: (moves: unknown, opts: unknown = {}) => {
+        try {
+          if (!isPlainObject(opts)) throw new PxError("rig3d.chain(moves, { blend?, pinFoot?, ms? })");
+          checkKeys("rig3d.chain", opts, ["blend", "pinFoot", "ms"]);
+          return chainMoves(moves as MoveSpec[], opts as ChainMovesOpts);
+        } catch (e) { throw wrap(e).within("rig3d.chain", this.callerLoc()); }
+      },
+      release: (body: unknown, move: unknown, opts: unknown = {}) => {
+        try {
+          if (!isPlainObject(move) || !isPlainObject(opts)) throw new PxError("rig3d.release(body, move, { hand?, heading? })");
+          checkKeys("rig3d.release", opts, ["hand", "heading"]);
+          return detectRelease((body ?? {}) as Record<string, unknown>, move as { frames: number; pose: (fi: number, heading?: number) => Pose }, opts as { hand?: "auto" | "l" | "r"; heading?: number });
+        } catch (e) { throw wrap(e).within("rig3d.release", this.callerLoc()); }
+      },
     });
+    // bvh("walk.bvh" | bvhText | skeletonJson, opts?): retarget BVH / skeleton JSON mocap into grounded rig3d Pose[] moves
+    env.bvh = (src: unknown, opts: unknown = {}) => {
+      const loc = this.callerLoc();
+      try {
+        if (!isPlainObject(opts)) throw new PxError('bvh("walk.bvh" | json, { body?, frames?, range?, up?, ground?, keepRoot? })');
+        checkKeys("bvh", opts, ["body", "frames", "range", "up", "ground", "keepRoot"]);
+        if (typeof src === "string") {
+          const isInlineBvh = /^\s*HIERARCHY\b/i.test(src);
+          if (isInlineBvh) return bvhToPoses(parseBvh(src), opts as BvhRetargetOpts);
+          if (!this.readHook) throw new PxError("bvh(path) needs an art file on disk");
+          const raw = this.readHook(src);
+          if (/\.json$/i.test(src) || raw.trim().startsWith("{")) {
+            return bvhToPoses(JSON.parse(raw) as SkeletonJsonClip, opts as BvhRetargetOpts);
+          }
+          return bvhToPoses(parseBvh(raw), opts as BvhRetargetOpts);
+        }
+        if (isPlainObject(src) && Array.isArray((src as { frames?: unknown }).frames)) {
+          return bvhToPoses(src as unknown as SkeletonJsonClip, opts as BvhRetargetOpts);
+        }
+        throw new PxError('bvh(src, opts?): pass a .bvh/.json path, inline BVH text, or { fps?, frames: [...] } skeleton JSON');
+      } catch (e) { throw wrap(e).within("bvh", loc); }
+    };
     // gait(t, { heading | view, stride, lift, bob, hands, front: {...}, ... }): a walk's numbers by the view (rig3d.ts)
     env.gait = (t: unknown, o: unknown = {}) => {
       try { if (!isPlainObject(o)) throw new PxError("gait(t, { heading, stride, lift, bob, hands })"); return gait(t as number, o); } catch (e) { throw wrap(e).within("gait", this.callerLoc()); }
