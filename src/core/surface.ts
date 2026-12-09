@@ -31,7 +31,7 @@ export type SurfaceView = "side" | "top" | "iso" | { kind?: "side" | "top" | "is
  * nothing is below, every other column, a step darker a px (a conifer's tiers); `emit` self-luminous
  * (true or 0..1: keeps its own ramp colors under `light: "mesh"` and marks the emission map for bloom)
  */
-export interface SurfaceMat { ramp: string | string[]; shine?: number; strokes?: number; hem?: number; emit?: boolean | number; /** true: flatten per-pixel checker speckle on thin (1-2 px) parts by snapping each part's pixels of this material to their dominant tone */ flat?: boolean }
+export interface SurfaceMat { ramp: string | string[]; shine?: number; strokes?: number; hem?: number; emit?: boolean | number; /** true: flatten per-pixel checker speckle on thin (1-2 px) parts by snapping each part's pixels of this material to their dominant tone */ flat?: boolean; /** true: two-sided foliage translucency (abs(dot(n, L)) + 50% shadow attenuation + softer AO) */ leaf?: boolean }
 export interface SurfaceOpts {
   view?: SurfaceView;
   /** px to the meter (an orthographic view; default 16) */
@@ -656,7 +656,7 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
     throw new PxError(`${who}: at is ${persp ? "where it stands, [x, z, up] m" : "where its origin lands, [x, y] px, or where it stands in the view's world, [x, y, z] m"}, got ${JSON.stringify(o.at)}`);
   // the materials: each a ramp of resolved colors, dark to light, and its glint
   const names = Object.keys(o.mats ?? {});
-  const ramps: Color[][] = [], shines: number[] = [], strokes: number[] = [], hems: number[] = [], emits: number[] = [], flats: boolean[] = [], lines: Color[][] = [];
+  const ramps: Color[][] = [], shines: number[] = [], strokes: number[] = [], hems: number[] = [], emits: number[] = [], flats: boolean[] = [], leaves: boolean[] = [], lines: Color[][] = [];
   // ink true or 2: each material's line tones are its ramp's first one or two keys, its fill the rest
   if (!(o.ink === undefined || typeof o.ink === "string" || typeof o.ink === "boolean" || o.ink === 1 || o.ink === 2)) throw new PxError(`${who}: ink is a key (a line of it all round), true (each material's line tone, its ramp's first key) or 2 (its first two, the second facing the light), got ${JSON.stringify(o.ink)}`);
   const lineN = o.ink === true ? 1 : typeof o.ink === "number" ? o.ink : 0, short = new Map<number, string>();
@@ -678,10 +678,12 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
     const em = s.emit === undefined || s.emit === false ? 0 : s.emit === true ? 1 : s.emit;
     if (!(typeof em === "number" && em >= 0 && em <= 1)) throw new PxError(`${who}: material '${name}': emit is true, false or 0..1, got ${JSON.stringify(s.emit)}`);
     if (s.flat !== undefined && typeof s.flat !== "boolean") throw new PxError(`${who}: material '${name}': flat is true or false, got ${JSON.stringify(s.flat)}`);
+    if (s.leaf !== undefined && typeof s.leaf !== "boolean") throw new PxError(`${who}: material '${name}': leaf is true or false, got ${JSON.stringify(s.leaf)}`);
     strokes.push(s.strokes ?? 0);
     hems.push(s.hem ?? 0);
     emits.push(em);
     flats.push(s.flat === true);
+    leaves.push(s.leaf === true);
   };
   if (names.length) names.forEach((n) => mat(o.mats![n], n));
   else if (c.pal.ramps.length) mat(c.pal.ramps[0], "the palette's first ramp");
@@ -887,10 +889,14 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
       nrm[i * 3] = n[0]; nrm[i * 3 + 1] = n[1]; nrm[i * 3 + 2] = n[2];
       m[i] = k;
       const ramp = ramps[k], up = T.lift(e), q: V3 = [p[0] + n[0] * up, p[1] + n[1] * up, p[2] + n[2] * up];
-      const diffuse = Math.max(0, (dot(n, L) + soft) / (1 + soft)), sun = diffuse > 0 && (o.shadows === false || !(gsh ? gsh[rIdx] !== 0 : blocks(q, 0, e))) ? diffuse : 0;
+      const isLeaf = leaves[k];
+      const rawDot = isLeaf ? Math.abs(dot(n, L)) : dot(n, L);
+      const diffuse = Math.max(0, (rawDot + soft) / (1 + soft));
+      const blocked = diffuse > 0 && o.shadows !== false && (gsh ? gsh[rIdx] !== 0 : blocks(q, 0, e));
+      const sun = diffuse > 0 ? (blocked ? (isLeaf ? diffuse * 0.5 : 0) : diffuse) : 0;
       if (wpos) { wpos[i * 3] = p[0] + cam.at[0]; wpos[i * 3 + 1] = p[1] + cam.at[1]; wpos[i * 3 + 2] = p[2] + cam.at[2]; wsun![i] = sun > 0 && (!Wl!.map || Wl!.map.sees(wpos[i * 3], wpos[i * 3 + 1], wpos[i * 3 + 2], -1, Math.max(0.2, diffuse))) ? 1 : 0; }
       const occ = aoK > 0 && T.ao ? (gao ? gao[rIdx] : T.ao(p, n)) : 0;
-      let lv = 0.1 + 0.65 * sun + 0.2 * (0.5 + 0.5 * n[2]) - aoK * 0.35 * Math.max(0, Math.min(1, occ));
+      let lv = 0.1 + 0.65 * sun + 0.2 * (0.5 + 0.5 * n[2]) - aoK * (isLeaf ? 0.175 : 0.35) * Math.max(0, Math.min(1, occ));
       if (shines[k] > 0) {
         // the light mirrored by the surface, toward the eye: a glint
         const dn = dx * n[0] + dy * n[1] + dz * n[2];

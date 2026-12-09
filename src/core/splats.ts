@@ -31,6 +31,7 @@ export interface GpuSplatArgs {
   GH: number;
   M: number;
   useShColor: boolean;
+  hardDisc?: boolean;
 }
 
 export interface GpuSplatResult {
@@ -167,11 +168,13 @@ function makeSplatsNow(thing: unknown, o: { spacing?: number; size?: number; see
   return S;
 }
 
-/** A splat's light, 0..1: a disc by how it faces the light, the sun reaching it and the sky; a blob by the light getting in. */
-export function splatLight(S: Splats, i: number, L: V3, ambient = 0.35): number {
+/** A splat's light, 0..1: a disc by how it faces the light, the sun reaching it and the sky; a blob by the light getting in. `leaf` enables two-sided lighting with 50% shadow attenuation. */
+export function splatLight(S: Splats, i: number, L: V3, ambient = 0.35, leaf = false): number {
   const nx = S.normal[i * 3], ny = S.normal[i * 3 + 1], nz = S.normal[i * 3 + 2];
   if (!nx && !ny && !nz) return ambient + (1 - ambient) * S.sun[i];
-  return 0.1 + 0.65 * Math.max(0, nx * L[0] + ny * L[1] + nz * L[2]) * S.sun[i] + 0.2 * (0.5 + 0.5 * nz);
+  const ndl = leaf ? Math.abs(nx * L[0] + ny * L[1] + nz * L[2]) : Math.max(0, nx * L[0] + ny * L[1] + nz * L[2]);
+  const sun = leaf ? 0.5 + 0.5 * S.sun[i] : S.sun[i];
+  return Math.min(1, 0.1 + 0.65 * ndl * sun + 0.2 * (0.5 + 0.5 * nz));
 }
 
 /** Standard real spherical harmonic constants used by 3D Gaussian Splatting (degrees 0..3). */
@@ -228,22 +231,24 @@ export interface SplatOpts {
   view?: SurfaceView; ppm?: number; at?: number[];
   /** given a field or a density: made into splats this far apart now (and size, seed: sdf.splats's) */
   spacing?: number; size?: number; seed?: number;
-  /** each material's ramp dark to light (what has none takes the first); or one ramp for all */
-  mats?: Record<string, string | string[] | { ramp: string | string[] }>; ramp?: string | string[];
+  /** each material's ramp dark to light (what has none takes the first), with optional `leaf: true` two-sided translucency; or one ramp for all */
+  mats?: Record<string, string | string[] | { ramp: string | string[]; leaf?: boolean }>; ramp?: string | string[];
   light?: number[];
   /** where it is thin: "dither" (default), "cut" (solid past half), or "alpha" */
   blend?: "dither" | "cut" | "alpha";
-  /** the darkest tone on the solid contour away from the light (default true) */
-  outline?: boolean;
+  /** outline mode: true (darkest tone away from light, default), false (none), "self" (auto-selout 1-2 steps darker along own ramp), or explicit color key/"#hex" */
+  outline?: boolean | "self" | string;
+  /** true: 2x2 supersampling with hard surfel discs and per-2x2 majority palette vote (zero inter-material color bleeding; GPU-accelerated) */
+  vote?: boolean;
   /** cast ground shadows from opaque splats onto z = floor (true, a color key, or { color?, floor?, opacity? }) */
   cast?: boolean | string | { color?: string; floor?: number | "min"; opacity?: number };
-  /** for imported 3DGS .ply splats: snap SH RGB to the active palette (default true; false keeps true RGB) */
-  palette?: boolean;
+  /** for imported 3DGS .ply / mesh surfels: snap RGB to the active palette (true = OKLab nearest, "hue" = OKLab hue-locked, false = keep true RGB) */
+  palette?: boolean | "hue";
   pixel?: number;
   /** the name of the part they are (pxl steps --at) */
   part?: string;
 }
-export const SPLAT_OPTS = ["view", "ppm", "at", "spacing", "size", "seed", "mats", "ramp", "light", "blend", "outline", "cast", "palette", "pixel", "part"];
+export const SPLAT_OPTS = ["view", "ppm", "at", "spacing", "size", "seed", "mats", "ramp", "light", "blend", "outline", "vote", "cast", "palette", "pixel", "part"];
 /** A brush's cells (scatter.ts's BRUSH_CELLS, by its code): [dx, dy, a step along the ramp]. */
 const CELLS: number[][][] = [[], [[0, 0, 0]], [[0, 0, 1], [1, 0, 0], [0, 1, 0], [1, 1, -1]], [[0, -1, 1], [-1, 0, 0], [0, 0, 0], [1, 0, -1], [0, 1, -1]], [[0, 0, -1], [0, -1, 0], [0, -2, 1]], [[0, -1, 1], [1, -1, 0], [-1, 0, 1], [0, 0, 0], [1, 0, 0], [-1, 1, 0], [0, 1, -1], [1, 1, -1]]];
 
@@ -254,11 +259,16 @@ export function drawSplats(c: SurfaceCanvas, set: unknown, o: SplatOpts = {}): v
   else if (o.spacing !== undefined || o.size !== undefined || o.seed !== undefined) throw new PxError(`${who}: spacing, size and seed are for a field or a density made splats here; a set has them`);
   if (!(set instanceof Splats)) throw new PxError(`splats(set, opts) draws splats (sdf.splats(field or density, { spacing })), or a field or a density with { spacing }${set && typeof set === "object" && "kind" in set ? `, not ${article((set as { kind: string }).kind)}` : ""}`);
   // (details scattered on a form: solid where gathered, no outline of their own, as a painter's dabs)
-  const S = set, persp = !!o.view && typeof o.view === "object" && "horizon" in o.view, K = o.pixel ?? c.k ?? 1, blend = o.blend ?? (S.brush ? "cut" : "dither"), outline = o.outline ?? !S.brush;
+  const S = set, persp = !!o.view && typeof o.view === "object" && "horizon" in o.view, K = o.pixel ?? c.k ?? 1, blend = o.blend ?? (S.brush ? "cut" : "dither"), outline = o.outline ?? !S.brush, vote = o.vote === true;
   if (!(Number.isInteger(K) && K >= 1)) throw new PxError(`${who}: pixel is px to a cell, a whole number from 1, got ${JSON.stringify(o.pixel)}`);
   if (!["dither", "cut", "alpha"].includes(blend)) throw new PxError(`${who}: blend is "dither", "cut" or "alpha", got ${JSON.stringify(o.blend)}`);
+  if (o.vote !== undefined && typeof o.vote !== "boolean") throw new PxError(`${who}: vote is true or false, got ${JSON.stringify(o.vote)}`);
+  if (o.palette !== undefined && o.palette !== true && o.palette !== false && o.palette !== "hue") throw new PxError(`${who}: palette is true, false, or "hue", got ${JSON.stringify(o.palette)}`);
+  const outCustom = typeof outline === "string" && outline !== "self" ? c.color(outline) : null;
+  if (typeof outline === "string" && outline !== "self" && (outCustom === null || outCustom === TRANSPARENT))
+    throw new PxError(`${who}: outline '${outline}' is not a visible color`);
   const origin = !persp && o.view && typeof o.view === "object" ? (o.view as { origin?: unknown }).origin : undefined;
-  // its materials' ramps (not required when rendering SH-colored imported .ply splats without explicit mats/ramp)
+  // its materials' ramps (not required when rendering SH-colored imported .ply / mesh surfels without explicit mats/ramp)
   const useShColor = !!S.dc && !o.mats && !o.ramp;
   const keys = (spec: unknown, what: string): Color[] => {
     const r = spec && typeof spec === "object" && !Array.isArray(spec) ? (spec as { ramp?: unknown }).ramp : spec, ks = typeof r === "string" ? [...r] : r;
@@ -269,6 +279,9 @@ export function drawSplats(c: SurfaceCanvas, set: unknown, o: SplatOpts = {}): v
   const ramps = useShColor
     ? [[pack(0, 0, 0), pack(255, 255, 255)]]
     : o.mats ? names.map((n) => keys(o.mats![n], `material '${n}'`)) : [keys(o.ramp ?? c.pal.ramps[0], "ramp")];
+  const leaves = useShColor
+    ? [false]
+    : o.mats ? names.map((n) => { const s = o.mats![n]; return !!(s && typeof s === "object" && !Array.isArray(s) && s.leaf); }) : [false];
   const missing = S.mats.filter((m) => m && o.mats && !names.includes(m));
   if (missing.length) throw new PxError(`${who}: the splats' material ${missing.map((m) => `'${m}'`).join(", ")} is not in mats (it has: ${names.join(", ")})`);
   const matOf = S.mats.map((m) => (o.mats ? Math.max(0, names.indexOf(m)) : 0)), M = ramps.length;
@@ -309,13 +322,21 @@ export function drawSplats(c: SurfaceCanvas, set: unknown, o: SplatOpts = {}): v
     const mid = (A + Cc) / 2, l1 = mid + Math.sqrt(Math.max(0.01, mid * mid - det));
     rad[i] = Math.ceil(3 * Math.sqrt(l1));
     cx[i] = q[0] / K; cy[i] = q[1] / K; dep[i] = axisDepth(p);
+    const isLeaf = leaves[matOf[S.mat[i]]] === true;
     if (shRgb) {
       const vdir: V3 = persp && eye ? unit([p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]]) : F;
-      const [sr, sg, sb] = evalSplatColor(S, i, vdir);
+      let [sr, sg, sb] = evalSplatColor(S, i, vdir);
+      // Mesh-sampled surfels carry real surface normals (whereas 3DGS .ply splats have normal [0,0,0] with baked lighting)
+      if (S.normal[i * 3] || S.normal[i * 3 + 1] || S.normal[i * 3 + 2]) {
+        const lit = 0.25 + 0.9 * splatLight(S, i, L, 0.35, isLeaf);
+        sr = Math.min(1, sr * lit);
+        sg = Math.min(1, sg * lit);
+        sb = Math.min(1, sb * lit);
+      }
       shRgb[i * 3] = sr; shRgb[i * 3 + 1] = sg; shRgb[i * 3 + 2] = sb;
       tone[i] = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
     } else {
-      tone[i] = splatLight(S, i, L);
+      tone[i] = splatLight(S, i, L, 0.35, isLeaf);
     }
     // a detail smaller than a few cells: a pixel-art brush, not an ellipse
     if (S.brush?.[i] && Math.sqrt(l1) < 2) {
@@ -339,73 +360,175 @@ export function drawSplats(c: SurfaceCanvas, set: unknown, o: SplatOpts = {}): v
   const palList = useShColor ? (c.pal.chosen().length ? c.pal.chosen() : [...c.pal.list]) : [];
   const palLab = palList.map((col) => oklab(col));
   const nearCache = new Map<number, Color>();
+  const hueLock = o.palette === "hue";
   const nearestPal = (raw: Color): Color => {
     if (!palList.length) return raw;
     const hit = nearCache.get(raw);
     if (hit !== undefined) return hit;
     const [L, a, b] = oklab(raw);
+    const c1 = Math.hypot(a, b);
     let best = palList[0], bd = Infinity;
     for (let k = 0; k < palList.length; k++) {
-      const p = palLab[k], d = (L - p[0]) ** 2 + (a - p[1]) ** 2 + (b - p[2]) ** 2;
+      const p = palLab[k];
+      let d = (L - p[0]) ** 2 + (a - p[1]) ** 2 + (b - p[2]) ** 2;
+      if (hueLock && c1 > 0.025) {
+        const c2 = Math.hypot(p[1], p[2]);
+        if (c2 < 0.015) {
+          d += 0.04; // penalize snapping chromatic surfels onto neutral grays
+        } else {
+          const cos = (a * p[1] + b * p[2]) / (c1 * c2);
+          const hPen = 1 - Math.max(-1, Math.min(1, cos));
+          d += hPen * 0.08;
+        }
+      }
       if (d < bd) { bd = d; best = palList[k]; }
     }
     if (nearCache.size < 4096) nearCache.set(raw, best);
     return best;
   };
 
-  const gpuRes = gpuSplats.raster && keep.length >= 64 && M <= 16 && N >= 2048
+  // Raster grid: native (GW x GH) normally, or 2x2 supersampled (2*GW x 2*GH) with hard surfel discs when `vote: true`
+  const ss = vote ? 2 : 1;
+  const rGW = GW * ss, rGH = GH * ss, rN = rGW * rGH;
+  let rCx = cx, rCy = cy, rRad = rad, rConic = conic, rGx0 = gx0, rGy0 = gy0, rBehind = behind;
+  if (vote) {
+    rCx = new Float32Array(n);
+    rCy = new Float32Array(n);
+    rRad = new Float32Array(n);
+    rConic = new Float32Array(n * 3);
+    for (const i of keep) {
+      rCx[i] = (cx[i] - gx0) * 2;
+      rCy[i] = (cy[i] - gy0) * 2;
+      rRad[i] = rad[i] * 2;
+      rConic[i * 3] = conic[i * 3] * 0.25;
+      rConic[i * 3 + 1] = conic[i * 3 + 1] * 0.25;
+      rConic[i * 3 + 2] = conic[i * 3 + 2] * 0.25;
+    }
+    rGx0 = 0; rGy0 = 0;
+    if (vis) {
+      rBehind = new Float32Array(rN);
+      for (let gy = 0; gy < GH; gy++) {
+        for (let gx = 0; gx < GW; gx++) {
+          const bv = behind[gy * GW + gx];
+          const r0 = (gy * 2) * rGW + gx * 2;
+          rBehind[r0] = bv; rBehind[r0 + 1] = bv;
+          rBehind[r0 + rGW] = bv; rBehind[r0 + rGW + 1] = bv;
+        }
+      }
+    }
+  }
+
+  const rMat = vote ? new Int16Array(rN).fill(-1) : mat;
+  const rTn = vote ? new Int8Array(rN) : tn;
+  const rAl = vote ? new Float32Array(rN) : al;
+  const rFront = vote ? new Float32Array(rN).fill(Infinity) : front;
+  const rShCol = vote ? (useShColor ? new Uint32Array(rN) : undefined) : shCol;
+
+  const gpuRes = gpuSplats.raster && keep.length >= 64 && M <= 16 && rN >= 2048
     ? gpuSplats.raster({
-      keep, cx, cy, dep, conic, rad, tone, opacity: S.opacity, matIdx: S.mat, matOf,
-      shRgb, behind: vis ? behind : undefined, gx0, gy0, GW, GH, M, useShColor,
+      keep, cx: rCx, cy: rCy, dep, conic: rConic, rad: rRad, tone, opacity: S.opacity, matIdx: S.mat, matOf,
+      shRgb, behind: vis ? rBehind : undefined, gx0: rGx0, gy0: rGy0, GW: rGW, GH: rGH, M, useShColor, hardDisc: vote,
     })
     : undefined;
 
   if (gpuRes) {
     const om = gpuRes.outMain, osh = gpuRes.outSh;
-    for (let j = 0; j < N; j++) {
+    for (let j = 0; j < rN; j++) {
       const b = j * 4;
       const A = 1 - om[b];
       const packedBest = om[b + 3];
-      if (packedBest >= 256) front[j] = om[b + 2];
+      if (packedBest >= 256) rFront[j] = om[b + 2];
       if (A < 0.02) continue;
       const best = packedBest >= 256 ? Math.round(packedBest - 256) : Math.round(packedBest);
-      mat[j] = best; al[j] = A;
-      if (shCol && osh) {
+      rMat[j] = best; rAl[j] = A;
+      if (rShCol && osh) {
         const raw = pack(Math.round((osh[b] / A) * 255), Math.round((osh[b + 1] / A) * 255), Math.round((osh[b + 2] / A) * 255));
-        shCol[j] = o.palette === false ? raw : nearestPal(raw);
+        rShCol[j] = o.palette === false ? raw : nearestPal(raw);
       } else {
-        tn[j] = Math.max(0, Math.min(ramps[best].length - 1, Math.round((om[b + 1] / A) * (ramps[best].length - 1))));
+        rTn[j] = Math.max(0, Math.min(ramps[best].length - 1, Math.round((om[b + 1] / A) * (ramps[best].length - 1))));
       }
     }
   } else {
-    const T = new Float32Array(N).fill(1), lt = new Float32Array(N), mw = new Float32Array(N * M);
-    const accR = useShColor ? new Float32Array(N) : undefined, accG = useShColor ? new Float32Array(N) : undefined, accB = useShColor ? new Float32Array(N) : undefined;
+    const T = new Float32Array(rN).fill(1), lt = new Float32Array(rN), mw = new Float32Array(rN * M);
+    const accR = useShColor ? new Float32Array(rN) : undefined, accG = useShColor ? new Float32Array(rN) : undefined, accB = useShColor ? new Float32Array(rN) : undefined;
     for (const i of keep) {
-      const ux = cx[i] - gx0, uy = cy[i] - gy0, r = rad[i], a0 = S.opacity[i], k0 = conic[i * 3], k1 = conic[i * 3 + 1], k2 = conic[i * 3 + 2], mi = matOf[S.mat[i]];
-      for (let gy = Math.max(0, Math.floor(uy - r)); gy <= Math.min(GH - 1, Math.ceil(uy + r)); gy++)
-        for (let gx = Math.max(0, Math.floor(ux - r)); gx <= Math.min(GW - 1, Math.ceil(ux + r)); gx++) {
-          const j = gy * GW + gx;
-          if (T[j] < 0.01 || dep[i] > behind[j]) continue;
-          const dx = gx + 0.5 - ux, dy = gy + 0.5 - uy, a = Math.min(0.99, a0 * Math.exp(-0.5 * (k0 * dx * dx + 2 * k1 * dx * dy + k2 * dy * dy)));
+      const ux = rCx[i] - rGx0, uy = rCy[i] - rGy0, r = rRad[i], a0 = S.opacity[i], k0 = rConic[i * 3], k1 = rConic[i * 3 + 1], k2 = rConic[i * 3 + 2], mi = matOf[S.mat[i]];
+      for (let gy = Math.max(0, Math.floor(uy - r)); gy <= Math.min(rGH - 1, Math.ceil(uy + r)); gy++)
+        for (let gx = Math.max(0, Math.floor(ux - r)); gx <= Math.min(rGW - 1, Math.ceil(ux + r)); gx++) {
+          const j = gy * rGW + gx;
+          if (T[j] < 0.01 || dep[i] > (vis ? rBehind[j] : Infinity)) continue;
+          const dx = gx + 0.5 - ux, dy = gy + 0.5 - uy, q = k0 * dx * dx + 2 * k1 * dx * dy + k2 * dy * dy;
+          let a: number;
+          if (vote) {
+            if (q > 2.25) continue;
+            a = Math.min(0.99, a0);
+          } else {
+            a = Math.min(0.99, a0 * Math.exp(-0.5 * q));
+          }
           if (a < 1 / 255) continue;
           const wgt = T[j] * a;
           if (accR && shRgb) { accR[j] += wgt * shRgb[i * 3]; accG![j] += wgt * shRgb[i * 3 + 1]; accB![j] += wgt * shRgb[i * 3 + 2]; }
           lt[j] += wgt * tone[i]; mw[j * M + mi] += wgt;
           T[j] -= wgt;
-          if (T[j] < 0.5 && front[j] === Infinity) front[j] = dep[i];
+          if (T[j] < 0.5 && rFront[j] === Infinity) rFront[j] = dep[i];
         }
     }
-    for (let j = 0; j < N; j++) {
+    for (let j = 0; j < rN; j++) {
       const A = 1 - T[j];
       if (A < 0.02) continue;
       let best = 0;
       for (let m = 1; m < M; m++) if (mw[j * M + m] > mw[j * M + best]) best = m;
-      mat[j] = best; al[j] = A;
-      if (shCol && accR) {
+      rMat[j] = best; rAl[j] = A;
+      if (rShCol && accR) {
         const raw = pack(Math.round((accR[j] / A) * 255), Math.round((accG![j] / A) * 255), Math.round((accB![j] / A) * 255));
-        shCol[j] = o.palette === false ? raw : nearestPal(raw);
+        rShCol[j] = o.palette === false ? raw : nearestPal(raw);
       } else {
-        tn[j] = Math.max(0, Math.min(ramps[best].length - 1, Math.round((lt[j] / A) * (ramps[best].length - 1))));
+        rTn[j] = Math.max(0, Math.min(ramps[best].length - 1, Math.round((lt[j] / A) * (ramps[best].length - 1))));
+      }
+    }
+  }
+
+  // 2x2 majority palette vote downsample: eliminates dirty intermediate material blending at pixel edges
+  if (vote) {
+    const keys4 = [0, 0, 0, 0];
+    const subs4 = [0, 0, 0, 0];
+    for (let gy = 0; gy < GH; gy++) {
+      for (let gx = 0; gx < GW; gx++) {
+        const j = gy * GW + gx;
+        const r0 = (gy * 2) * rGW + gx * 2;
+        const idxs = [r0, r0 + 1, r0 + rGW, r0 + rGW + 1];
+        let cov = 0;
+        let minFront = Infinity;
+        for (let s = 0; s < 4; s++) {
+          const sj = idxs[s];
+          if (rMat[sj] >= 0 && rAl[sj] >= 0.5) {
+            subs4[cov] = sj;
+            keys4[cov] = rShCol ? rShCol[sj] : ((rMat[sj] << 12) | rTn[sj]);
+            if (rFront[sj] < minFront) minFront = rFront[sj];
+            cov++;
+          }
+        }
+        if (cov === 0) continue;
+        // Pick majority key (ties broken by nearest sub-cell depth)
+        let winIdx = subs4[0], winCnt = 0, winDep = Infinity;
+        for (let a = 0; a < cov; a++) {
+          let cnt = 0, bestD = Infinity;
+          for (let b = 0; b < cov; b++) {
+            if (keys4[b] === keys4[a]) {
+              cnt++;
+              if (rFront[subs4[b]] < bestD) bestD = rFront[subs4[b]];
+            }
+          }
+          if (cnt > winCnt || (cnt === winCnt && bestD < winDep)) {
+            winCnt = cnt; winDep = bestD; winIdx = subs4[a];
+          }
+        }
+        mat[j] = rMat[winIdx];
+        tn[j] = rTn[winIdx];
+        if (shCol && rShCol) shCol[j] = rShCol[winIdx];
+        // 2+ covered sub-pixels read as solid pixel-art coverage (keeps crisp silhouettes & outlines)
+        al[j] = cov >= 2 ? Math.max(0.75, cov / 4) : cov / 4;
+        front[j] = minFront;
       }
     }
   }
@@ -508,7 +631,27 @@ export function drawSplats(c: SurfaceCanvas, set: unknown, o: SplatOpts = {}): v
       let col = shCol ? shCol[j] : ramp[tn[j]];
       if (outline && al[j] > 0.6) {
         const open = (x: number, y: number) => x < 0 || y < 0 || x >= GW || y >= GH || !on[y * GW + x];
-        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (open(gx + dx, gy + dy) && dx * lx + dy * ly < 0 && !open(gx - dx, gy - dy)) { col = shCol ? darkCol : ramp[0]; break; }
+        if (outline === "self") {
+          let isEdge = false, isShadowEdge = false;
+          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            if (open(gx + dx, gy + dy) && !open(gx - dx, gy - dy)) {
+              isEdge = true;
+              if (dx * lx + dy * ly < 0) isShadowEdge = true;
+            }
+          }
+          if (isEdge) {
+            if (shCol) {
+              const dk = mixRgb(col, pack(0, 0, 0), isShadowEdge ? 0.45 : 0.25);
+              col = o.palette === false ? dk : nearestPal(dk);
+            } else {
+              col = ramp[Math.max(0, tn[j] - (isShadowEdge ? 2 : 1))];
+            }
+          }
+        } else if (outCustom !== null) {
+          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (open(gx + dx, gy + dy) && !open(gx - dx, gy - dy)) { col = outCustom; break; }
+        } else {
+          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (open(gx + dx, gy + dy) && dx * lx + dy * ly < 0 && !open(gx - dx, gy - dy)) { col = shCol ? darkCol : ramp[0]; break; }
+        }
       }
       for (let y = 0; y < K; y++)
         for (let x = 0; x < K; x++) {

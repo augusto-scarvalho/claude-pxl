@@ -416,8 +416,8 @@ declare global {
   type PxSurfaceView = "side" | "top" | "iso" | { kind?: "side" | "top" | "iso"; yaw?: number; pitch?: number; origin?: [number, number]; grid?: boolean } | PxView;
   /** surface()'s options: the view (orthographic at ppm px to the meter, its origin at `at` px; or a perspective() view, standing `at` [x, z, up] m), the materials' ramps, the light, the outline, the rim, its own shadows, the creases, a ray to K x K px, its shadow on what is drawn. */
   interface PxSurfaceOpts {
-    /** a material: its ramp, a glint (shine), strokes m apart lighter where the sun is (needles), hem px hanging in points under it, emit (true or 0..1: self-luminous, skips scene world light and marks emission map), flat (true: flatten per-pixel checker speckle on thin 1-2 px parts) */
-    view?: PxSurfaceView; ppm?: number; at?: number[]; mats?: Record<string, string | PxColor[] | { ramp: string | PxColor[]; shine?: number; strokes?: number; hem?: number; emit?: boolean | number; flat?: boolean }>;
+    /** a material: its ramp, a glint (shine), strokes m apart lighter where the sun is (needles), hem px hanging in points under it, emit (true or 0..1: self-luminous, skips scene world light and marks emission map), flat (true: flatten per-pixel checker speckle on thin 1-2 px parts), leaf (true: two-sided lighting + 50% shadow attenuation for foliage translucency) */
+    view?: PxSurfaceView; ppm?: number; at?: number[]; mats?: Record<string, string | PxColor[] | { ramp: string | PxColor[]; shine?: number; strokes?: number; hem?: number; emit?: boolean | number; flat?: boolean; leaf?: boolean }>;
     /** the way toward the light; "view": its view's own (from the upper left) where look3d() gives another; "mesh": the light of the mesh() drawn before it with a sun (its way, sun, sky and lamps) */
     light?: number[] | "view" | "mesh"; /** the light wrapped round the form, 0..1: a side square to it lit soft / (1 + soft) */ soft?: number; outline?: boolean | PxColor; /** a line where one part lies in front of another, on the one behind: a key, true (the outline's), or "dark" (the darkest tone of the part behind) */ inner?: boolean | PxColor | "dark"; /** a step lighter toward the light; a number: where open both ways it comes from, at least that share up the ramp (a sun behind) */ rim?: boolean | number; shadows?: boolean; ao?: number; pixel?: number; cast?: number;
     /** through a camera: its shadow alone (a mesh made of it in its place) */
@@ -449,9 +449,13 @@ declare global {
   /** splats()'s options: made here from a field or density (spacing, size, seed), the view, materials' ramps or one ramp, the light, dither/cut/alpha where thin, the outline, a cell of K x K px. */
   interface PxSplatOpts {
     spacing?: number; size?: number; seed?: number; view?: PxSurfaceView; ppm?: number; at?: number[];
-    mats?: Record<string, string | PxColor[] | { ramp: string | PxColor[] }>; ramp?: string | PxColor[]; light?: number[] | "view"; blend?: "dither" | "cut" | "alpha"; outline?: boolean;
+    mats?: Record<string, string | PxColor[] | { ramp: string | PxColor[]; leaf?: boolean }>; ramp?: string | PxColor[]; light?: number[] | "view"; blend?: "dither" | "cut" | "alpha";
+    /** outline: true (darkest tone away from light), false (none), "self" (auto-selout 1-2 steps darker along own ramp), or explicit color key/"#hex" */
+    outline?: boolean | "self" | PxColor;
+    /** true: 2x2 supersampling with hard surfel discs and per-2x2 majority palette vote (zero inter-material bleeding; GPU-accelerated) */
+    vote?: boolean;
     /** cast ground shadows onto z = floor (true steps ramp down, key plots exact shadow key, or { color?, floor?, opacity? }) */ cast?: boolean | string | { color?: string; floor?: number | "min"; opacity?: number };
-    /** for imported 3DGS .ply splats: snap SH RGB to active palette (default true; false keeps true RGB) */ palette?: boolean;
+    /** for imported 3DGS .ply / mesh surfels: snap RGB to active palette (default true = OKLab nearest, "hue" = OKLab hue-locked, false keeps true RGB) */ palette?: boolean | "hue";
     pixel?: number; part?: string;
   }
   /** sdf.scatter's options: on a material or where, how many a square meter, facing up, lit only, turned, sizes, the brush, tone steps, its material, seed, light, flutter. */
@@ -1202,8 +1206,8 @@ declare global {
     voxels(f: PxSdf, o: { size: number | number[]; fill?: number; clock?: PxClock }): PxVoxels;
     /** the field as a mesh by surface nets, cells `size` m */
     mesh(f: PxSdf, o: { size: number | number[]; clock?: PxClock }): PxMesh3;
-    /** splats from a field's surface, a density's inside, or an imported 3DGS .ply file (path relative to the art file, binary LE or ASCII, SH degrees 0..3) */
-    splats(f: PxSdf | PxDensity | string, o?: { spacing?: number; size?: number; seed?: number; light?: number[]; thickness?: number; clock?: PxClock; scale?: number; up?: "y" | "z"; minOpacity?: number; max?: number }): PxSplats;
+    /** splats from a field's surface, a density's inside, an imported 3DGS .ply file, or surfel-sampled from a .glb/.gltf/.obj/.stl 3D model (path relative to the art file) */
+    splats(f: PxSdf | PxDensity | string, o?: { spacing?: number; size?: number; seed?: number; light?: number[]; thickness?: number; clock?: PxClock; scale?: number | "unit"; up?: "y" | "z"; minOpacity?: number; max?: number }): PxSplats;
     /** details scattered on a field's surface, drawn as pixel-art brushes by splats() */
     scatter(f: PxSdf, o?: PxScatterOpts): PxSplats;
   };

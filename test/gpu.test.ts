@@ -558,6 +558,12 @@ describe("GPU hardware parity (PXL_TEST_GPU=1)", { skip: !runHwGpu }, () => {
       assert.deepEqual(gpuScaled.data, cpuScaled.data);
       assert.deepEqual(gpuScaled.emit, cpuScaled.emit);
       assert.deepEqual(gpuScaled.norm, cpuScaled.norm);
+      // Also verify GPU Img.scale() when emit & norm are absent (no dummy_u32 RO/RW aliasing!)
+      const plain = new Img(256, 256);
+      plain.data.set(small.data);
+      const cpuPlain = plain.scale(2);
+      const gpuPlain = plain.scale(2);
+      assert.deepEqual(gpuPlain.data, cpuPlain.data);
     } finally {
       disableGpu();
     }
@@ -608,14 +614,20 @@ describe("GPU hardware parity (PXL_TEST_GPU=1)", { skip: !runHwGpu }, () => {
       sdf.capsule([0, 0, -0.4], [0, 0, 0.1], 0.14).mat("bark"),
     );
     const splats = makeSplats(field, { spacing: 0.04, size: 0.04, seed: 5 });
-    const runSplats = () => {
+    const runSplats = (vote = false) => {
       const c = new Canvas(new Img(256, 256), pal, {} as never);
       c.img.depth = new Float32Array(256 * 256).fill(Infinity);
       for (let y = 110; y < 140; y++) for (let x = 100; x < 156; x++) c.img.depth[y * 256 + x] = 0.0;
-      drawSplats(c, splats, { view: "iso", ppm: 140, mats: { leaf: "hij", bark: "abcd" } });
+      drawSplats(c, splats, {
+        view: "iso",
+        ppm: 140,
+        mats: { leaf: { ramp: "hij", leaf: vote }, bark: "abcd" },
+        ...(vote ? { vote: true, outline: "self", blend: "cut" as const } : {}),
+      });
       return c.img;
     };
-    const cpuSp = runSplats();
+    const cpuSp = runSplats(false);
+    const cpuSpVote = runSplats(true);
 
     const st = enableGpu({ adapter: process.env.PXL_GPU_ADAPTER, quiet: true });
     assert.equal(st.active, true, st.reason);
@@ -623,11 +635,12 @@ describe("GPU hardware parity (PXL_TEST_GPU=1)", { skip: !runHwGpu }, () => {
       const gpuLight = applyLighting(lImg, { solid, wall, unlit }, lamps, lOpts, pal);
       const gpuGlowScreen = applyGlow(gImg, "ej", { r: 14, strength: 0.6 }, pal);
       const gpuGlowRamp = applyGlow(gImg, "e", { r: 12, ramp: 2, bands: 3 }, pal);
-      const gpuSp = runSplats();
+      const gpuSp = runSplats(false);
+      const gpuSpVote = runSplats(true);
 
       assert.ok(gpuStats.lightCalls >= 1, "expected GPU lighting dispatch");
       assert.ok(gpuStats.glowCalls >= 2, "expected GPU glow dispatches (screen + ramp)");
-      assert.ok(gpuStats.splatsCalls >= 1, "expected GPU splats dispatch");
+      assert.ok(gpuStats.splatsCalls >= 2, "expected GPU splats dispatches (standard + vote:true)");
 
       let maxLightDiff = 0;
       for (let i = 0; i < N; i++) {
@@ -643,6 +656,7 @@ describe("GPU hardware parity (PXL_TEST_GPU=1)", { skip: !runHwGpu }, () => {
       assert.deepEqual(gpuGlowScreen.data, cpuGlowScreen.data);
       assert.deepEqual(gpuGlowRamp.data, cpuGlowRamp.data);
       assert.deepEqual(gpuSp.data, cpuSp.data);
+      assert.deepEqual(gpuSpVote.data, cpuSpVote.data);
     } finally {
       disableGpu();
     }

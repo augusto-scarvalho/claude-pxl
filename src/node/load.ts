@@ -12,6 +12,7 @@ import type { Palette } from "../core/palette.ts";
 import { Project, type ProjectOptions } from "../core/project.ts";
 import { Sdf } from "../core/sdf.ts";
 import { decodePng } from "./png.ts";
+import { type ModelSplatOpts, loadModel3d, sampleModelSplats } from "./model3d.ts";
 import { diskOf, sha1 } from "./store.ts";
 import "./pure.ts"; // (pure(): the bare scope its functions are rebuilt in)
 import "./threads.ts"; // (a pure field's march on more threads)
@@ -223,6 +224,20 @@ export function loadProject(file: string, opts: ProjectOptions = {}, read = (abs
     } catch {
       throw new PxError(`cannot read '${abs}'`);
     }
+  };
+  p.model3dHook = (path, opts) => {
+    late();
+    const abs = near(path);
+    try {
+      const bytes = readFileSync(abs);
+      p.addFile(abs);
+      seen.set(abs, sha1(bytes));
+    } catch {
+      throw new PxError(`cannot read '${abs}'`);
+    }
+    const o = (opts ?? {}) as ModelSplatOpts;
+    const model = loadModel3d(abs, o.up ? { up: o.up } : {});
+    return sampleModelSplats(model, o);
   };
   try { run(file); p.loaded(); } catch (e) { throw hiding(e, ctx, env); }
   loaded = true;

@@ -10,6 +10,8 @@ import { PxError } from "../core/errors.ts";
 import { glyph, lineWidth } from "../core/font.ts";
 import { Img } from "../core/image.ts";
 import { orthoBasis } from "../core/surface.ts";
+import { SPLAT_LIGHT, Splats } from "../core/splats.ts";
+import { hash } from "../core/util.ts";
 import { decodePng } from "./png.ts";
 import { perRow } from "./shot.ts";
 
@@ -1077,4 +1079,158 @@ export function renderModelTurnaround(model: Model3D, opts: TurnaroundOpts = {})
   let yOff = 0;
   for (const row of rows) { img.blit(row, 0, yOff); yOff += row.h + GAP; }
   return { img, labels: views.map((v) => v.label.toUpperCase()), pitch, size };
+}
+
+export interface ModelSplatOpts {
+  /** Target spacing between surfels in meters (default: maxExtent / 40). */
+  spacing?: number;
+  /** Surfel disc radius in meters (default: spacing * 0.72). */
+  size?: number;
+  /** Uniform scale multiplier (or "unit" to normalize tallest dimension to 1 m and sit on z = 0). */
+  scale?: number | "unit";
+  /** Source up-axis override ("y" default for .glb/.obj, "z" default for .stl). */
+  up?: "y" | "z";
+  /** Deterministic PRNG seed (default 1). */
+  seed?: number;
+  /** Sun direction [x, y, z] for initial surfel sun visibility. */
+  light?: number[];
+  /** Maximum surfel count cap (default 40000). */
+  max?: number;
+}
+
+const SH_C0 = 0.28209479177387814;
+
+/**
+ * Sample deterministic oriented surfel splats across the triangles of an imported 3D mesh (.glb, .obj, .stl)
+ * so external models render through `pxl`'s CPU/GPU `splats()` pipeline with face/vertex normals and colors.
+ */
+export function sampleModelSplats(model: Model3D, o: ModelSplatOpts = {}): Splats {
+  const seed = o.seed ?? 1;
+  const maxSurfels = Math.max(1, Math.floor(o.max ?? 40000));
+  const rawL = o.light ?? SPLAT_LIGHT;
+  const ll = Math.hypot(rawL[0], rawL[1], rawL[2]) || 1;
+  const L = [rawL[0] / ll, rawL[1] / ll, rawL[2] / ll];
+
+  const dx0 = model.max[0] - model.min[0];
+  const dy0 = model.max[1] - model.min[1];
+  const dz0 = model.max[2] - model.min[2];
+  const ext0 = Math.max(1e-6, dx0, dy0, dz0);
+  const s = o.scale === "unit" ? 1 / ext0 : (typeof o.scale === "number" && o.scale > 0 ? o.scale : 1);
+  // Center horizontally and stand bottom on z = 0 when unit-scaled; otherwise preserve origin scaled by s
+  const ox = o.scale === "unit" ? -(model.min[0] + model.max[0]) * 0.5 * s : 0;
+  const oy = o.scale === "unit" ? -(model.min[1] + model.max[1]) * 0.5 * s : 0;
+  const oz = o.scale === "unit" ? -model.min[2] * s : 0;
+
+  const spacing = o.spacing && o.spacing > 0 ? o.spacing : Math.max(0.01, (ext0 * s) / 40);
+  const size = o.size && o.size > 0 ? o.size : spacing * 0.72;
+  const areaPerSplat = spacing * spacing;
+
+  const { verts, norms, uvs, hasUv, tris, matIds, mats } = model;
+  const nTri = tris.length / 3;
+  const areas = new Float64Array(nTri);
+  let totalArea = 0;
+  for (let t = 0; t < nTri; t++) {
+    const i0 = tris[t * 3], i1 = tris[t * 3 + 1], i2 = tris[t * 3 + 2];
+    const ax = (verts[i1 * 3] - verts[i0 * 3]) * s, ay = (verts[i1 * 3 + 1] - verts[i0 * 3 + 1]) * s, az = (verts[i1 * 3 + 2] - verts[i0 * 3 + 2]) * s;
+    const bx = (verts[i2 * 3] - verts[i0 * 3]) * s, by = (verts[i2 * 3 + 1] - verts[i0 * 3 + 1]) * s, bz = (verts[i2 * 3 + 2] - verts[i0 * 3 + 2]) * s;
+    const cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
+    const a = 0.5 * Math.hypot(cx, cy, cz);
+    areas[t] = a;
+    totalArea += a;
+  }
+  const scaleArea = totalArea / areaPerSplat > maxSurfels ? totalArea / maxSurfels : areaPerSplat;
+
+  const pos: number[] = [], nrm: number[] = [], rgb: number[] = [], mid: number[] = [];
+  let carry = 0;
+  for (let t = 0; t < nTri; t++) {
+    const a = areas[t];
+    if (!(a > 1e-12)) continue;
+    const exact = a / scaleArea + carry;
+    const count = Math.floor(exact);
+    carry = exact - count;
+    if (count <= 0) continue;
+
+    const i0 = tris[t * 3], i1 = tris[t * 3 + 1], i2 = tris[t * 3 + 2];
+    const p0x = verts[i0 * 3] * s + ox, p0y = verts[i0 * 3 + 1] * s + oy, p0z = verts[i0 * 3 + 2] * s + oz;
+    const p1x = verts[i1 * 3] * s + ox, p1y = verts[i1 * 3 + 1] * s + oy, p1z = verts[i1 * 3 + 2] * s + oz;
+    const p2x = verts[i2 * 3] * s + ox, p2y = verts[i2 * 3 + 1] * s + oy, p2z = verts[i2 * 3 + 2] * s + oz;
+
+    // Face normal fallback
+    const e1x = p1x - p0x, e1y = p1y - p0y, e1z = p1z - p0z;
+    const e2x = p2x - p0x, e2y = p2y - p0y, e2z = p2z - p0z;
+    let fnx = e1y * e2z - e1z * e2y, fny = e1z * e2x - e1x * e2z, fnz = e1x * e2y - e1y * e2x;
+    const fl = Math.hypot(fnx, fny, fnz) || 1;
+    fnx /= fl; fny /= fl; fnz /= fl;
+
+    const n0x = norms[i0 * 3], n0y = norms[i0 * 3 + 1], n0z = norms[i0 * 3 + 2];
+    const n1x = norms[i1 * 3], n1y = norms[i1 * 3 + 1], n1z = norms[i1 * 3 + 2];
+    const n2x = norms[i2 * 3], n2y = norms[i2 * 3 + 1], n2z = norms[i2 * 3 + 2];
+    const hasVertNorm = (n0x || n0y || n0z) && (n1x || n1y || n1z) && (n2x || n2y || n2z);
+
+    const mi = matIds[t] ?? 0;
+    const m = mats[mi] ?? { r: 196, g: 196, b: 204 };
+    const tex = hasUv ? m.tex : undefined;
+    const u0 = tex ? uvs[i0 * 2] : 0, v0 = tex ? uvs[i0 * 2 + 1] : 0;
+    const u1 = tex ? uvs[i1 * 2] : 0, v1 = tex ? uvs[i1 * 2 + 1] : 0;
+    const u2 = tex ? uvs[i2 * 2] : 0, v2 = tex ? uvs[i2 * 2 + 1] : 0;
+
+    for (let k = 0; k < count; k++) {
+      if (mid.length >= maxSurfels) break;
+      const r1 = hash(t * 17 + k, seed * 31 + 1, seed) / 4294967296;
+      const r2 = hash(t * 17 + k, seed * 31 + 2, seed) / 4294967296;
+      const sr1 = Math.sqrt(r1);
+      const w0 = 1 - sr1, w1 = sr1 * (1 - r2), w2 = sr1 * r2;
+
+      pos.push(w0 * p0x + w1 * p1x + w2 * p2x, w0 * p0y + w1 * p1y + w2 * p2y, w0 * p0z + w1 * p1z + w2 * p2z);
+      let nx = fnx, ny = fny, nz = fnz;
+      if (hasVertNorm) {
+        nx = w0 * n0x + w1 * n1x + w2 * n2x;
+        ny = w0 * n0y + w1 * n1y + w2 * n2y;
+        nz = w0 * n0z + w1 * n1z + w2 * n2z;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        nx /= nl; ny /= nl; nz /= nl;
+      }
+      nrm.push(nx, ny, nz);
+
+      let cr = m.r / 255, cg = m.g / 255, cb = m.b / 255;
+      if (tex) {
+        const u = w0 * u0 + w1 * u1 + w2 * u2;
+        const v = w0 * v0 + w1 * v1 + w2 * v2;
+        const tx = Math.min(tex.w - 1, Math.floor((u - Math.floor(u)) * tex.w));
+        const ty = Math.min(tex.h - 1, Math.floor((v - Math.floor(v)) * tex.h));
+        const tc = tex.data[ty * tex.w + tx];
+        cr *= (tc >>> 24) / 255;
+        cg *= ((tc >>> 16) & 255) / 255;
+        cb *= ((tc >>> 8) & 255) / 255;
+      }
+      rgb.push(cr, cg, cb);
+      mid.push(mi);
+    }
+    if (mid.length >= maxSurfels) break;
+  }
+
+  const N = mid.length;
+  const matNames = mats.length ? mats.map((_, i) => `mat_${i}`) : ["mat_0"];
+  const S = new Splats(N, matNames);
+  S.dc = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const i3 = i * 3;
+    const nx = nrm[i3], ny = nrm[i3 + 1], nz = nrm[i3 + 2];
+    S.pos[i3] = pos[i3]; S.pos[i3 + 1] = pos[i3 + 1]; S.pos[i3 + 2] = pos[i3 + 2];
+    S.normal[i3] = nx; S.normal[i3 + 1] = ny; S.normal[i3 + 2] = nz;
+    S.scale[i3] = size; S.scale[i3 + 1] = size; S.scale[i3 + 2] = size / 6;
+    if (nz < -0.999999) {
+      S.rot[i * 4] = 0; S.rot[i * 4 + 1] = 1; S.rot[i * 4 + 2] = 0; S.rot[i * 4 + 3] = 0;
+    } else {
+      const qw = Math.sqrt((1 + nz) / 2), qk = 1 / (2 * qw);
+      S.rot[i * 4] = qw; S.rot[i * 4 + 1] = -ny * qk; S.rot[i * 4 + 2] = nx * qk; S.rot[i * 4 + 3] = 0;
+    }
+    S.opacity[i] = 0.96;
+    S.sun[i] = nx * L[0] + ny * L[1] + nz * L[2] > 0 ? 1 : 0;
+    S.mat[i] = mid[i];
+    S.dc[i3] = (rgb[i3] - 0.5) / SH_C0;
+    S.dc[i3 + 1] = (rgb[i3 + 1] - 0.5) / SH_C0;
+    S.dc[i3 + 2] = (rgb[i3 + 2] - 0.5) / SH_C0;
+  }
+  return S;
 }

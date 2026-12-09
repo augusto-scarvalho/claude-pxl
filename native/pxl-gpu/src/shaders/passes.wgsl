@@ -365,7 +365,7 @@ struct SplatParams {
   num_mats: u32,
   use_sh: u32,
   has_behind: u32,
-  _p0: u32,
+  hard_disc: u32,
 };
 
 struct SplatDesc {
@@ -430,7 +430,15 @@ fn splats_raster(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dx = gx_c - s.pos_dep_a0.x;
     let dy = gy_c - s.pos_dep_a0.y;
     let q = s.conic_tone.x * dx * dx + 2.0 * s.conic_tone.y * dx * dy + s.conic_tone.z * dy * dy;
-    let a = min(0.99, s.pos_dep_a0.w * exp(-0.5 * q));
+    var a: f32;
+    if (sp.hard_disc != 0u) {
+      if (q > 2.25) {
+        continue;
+      }
+      a = min(0.99, s.pos_dep_a0.w);
+    } else {
+      a = min(0.99, s.pos_dep_a0.w * exp(-0.5 * q));
+    }
     if (a < min_a) {
       continue;
     }

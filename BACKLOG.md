@@ -1973,7 +1973,7 @@ High-ROI ideas extracted from auditing 20 external 3D, pixel-art, motion, and ag
   - **`blob(pts, c)`** smooth closed organic shapes, **scoped coordinate `warp(map, fn)`** (nestable pixel-coordinate deformation for 2D squash/lean), and **`isobox(x, y, z, w, d, h, c)` + `iso()`** 2:1 isometric blocks with automatic ramp shading.
   - *(Later/optional)* `detail(k)` + `fine()` + `dot()` logical-to-`k×` rendering with 1 px strokes preserved and relative step keys (`"o-1"`, `"o+1"`).
 
-- [ ] **Pixel-Art Splats v2 on GPU** *(inspired by `cobanov/pixelart-gaussiansplat` & `shapeshift-labs-ink-studio`)*:
+- [x] **Wave 21 — Pixel-Art Splats v2 on GPU** *(inspired by `cobanov/pixelart-gaussiansplat` & `shapeshift-labs-ink-studio`)*:
   - **2×2 supersampling + palette majority vote (`splats(..., { vote: true })`)**: render hard surfel discs at 2× art resolution and vote per 2×2 block so edges between materials never bleed into dirty intermediate colors (fast in `passes.wgsl`).
   - **Two-sided foliage translucency (`leaf: true` on 3D materials)**: light leaves/petals/thin cloth from both sides with 50% shadow attenuation so 3D canopies stay luminous instead of turning into dark blobs.
   - **OKLab hue-locked ramp snapping + self-colored outlines (`outline: "self"`)**: penalize hue drift in OKLab when snapping shaded colors/imported SH splats, and step silhouette pixels 1–2 shades darker along their own ramp (auto-selout in 3D).

@@ -732,6 +732,7 @@ pub fn raster_splats_gpu(
   tiles_x: u32,
   tiles_y: u32,
   num_mats: u32,
+  hard_disc: Option<bool>,
 ) -> Result<()> {
   let sp_slice = splats_u32.as_ref();
   if sp_slice.len() % 16 != 0 {
@@ -753,6 +754,7 @@ pub fn raster_splats_gpu(
       tiles_x,
       tiles_y,
       num_mats,
+      hard_disc.unwrap_or(false),
     )
   })
   .map_err(Error::from_reason)

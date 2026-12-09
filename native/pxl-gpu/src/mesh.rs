@@ -316,6 +316,8 @@ pub struct MeshPipelines {
   finalize: wgpu::ComputePipeline,
   pack_emit: wgpu::ComputePipeline,
   dummy_u32: wgpu::Buffer,
+  dummy_rw_u32_a: wgpu::Buffer,
+  dummy_rw_u32_b: wgpu::Buffer,
   dummy_f32: wgpu::Buffer,
   scratch: Mutex<Option<MeshScratch>>,
 }
@@ -351,6 +353,16 @@ impl MeshPipelines {
       contents: bytemuck::cast_slice(&[0u32; 20]),
       usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
     });
+    let dummy_rw_u32_a = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+      label: Some("mesh-dummy-rw-u32-a"),
+      contents: bytemuck::cast_slice(&[0u32; 20]),
+      usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+    });
+    let dummy_rw_u32_b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+      label: Some("mesh-dummy-rw-u32-b"),
+      contents: bytemuck::cast_slice(&[0u32; 20]),
+      usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+    });
     let dummy_f32 = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
       label: Some("mesh-dummy-f32"),
       contents: bytemuck::cast_slice(&[0f32; 36]),
@@ -366,6 +378,8 @@ impl MeshPipelines {
       finalize: make_pipe(device, &shade_mod, "mesh_finalize", cache),
       pack_emit: make_pipe(device, &shade_mod, "pack_emit_bytes", cache),
       dummy_u32,
+      dummy_rw_u32_a,
+      dummy_rw_u32_b,
       dummy_f32,
       scratch: Mutex::new(None),
     }
@@ -565,9 +579,9 @@ pub fn run_scale_img_gpu(
       wgpu::BindGroupEntry { binding: 1, resource: s_rgba_buf.as_entire_binding() },
       wgpu::BindGroupEntry { binding: 2, resource: d_rgba_buf.as_entire_binding() },
       wgpu::BindGroupEntry { binding: 3, resource: s_emit_buf.as_ref().unwrap_or(&pipes.dummy_u32).as_entire_binding() },
-      wgpu::BindGroupEntry { binding: 4, resource: d_emit_buf.as_ref().unwrap_or(&pipes.dummy_u32).as_entire_binding() },
+      wgpu::BindGroupEntry { binding: 4, resource: d_emit_buf.as_ref().unwrap_or(&pipes.dummy_rw_u32_a).as_entire_binding() },
       wgpu::BindGroupEntry { binding: 5, resource: s_norm_buf.as_ref().unwrap_or(&pipes.dummy_u32).as_entire_binding() },
-      wgpu::BindGroupEntry { binding: 6, resource: d_norm_buf.as_ref().unwrap_or(&pipes.dummy_u32).as_entire_binding() },
+      wgpu::BindGroupEntry { binding: 6, resource: d_norm_buf.as_ref().unwrap_or(&pipes.dummy_rw_u32_b).as_entire_binding() },
     ],
   });
 

@@ -109,6 +109,7 @@ interface NativeAddon extends MeshNativeAddon {
     tilesX: number,
     tilesY: number,
     numMats: number,
+    hardDisc?: boolean,
   ): void;
   encodeGifGpu(
     frames: Uint32Array[],
@@ -588,7 +589,7 @@ function installHooks(native: NativeAddon): void {
   gpuSplats.raster = (a) => {
     const t0 = performance.now();
     try {
-      const { keep, cx, cy, dep, conic, rad, tone, opacity, matIdx, matOf, shRgb, behind, gx0, gy0, GW, GH, M, useShColor } = a;
+      const { keep, cx, cy, dep, conic, rad, tone, opacity, matIdx, matOf, shRgb, behind, gx0, gy0, GW, GH, M, useShColor, hardDisc } = a;
       const tilesX = (GW + 15) >> 4;
       const tilesY = (GH + 15) >> 4;
       const numTiles = tilesX * tilesY;
@@ -684,7 +685,7 @@ function installHooks(native: NativeAddon): void {
       }
       const outMain = new Float32Array(N * 4);
       const outSh = useShColor ? new Float32Array(N * 4) : null;
-      native.rasterSplatsGpu(spU32, tileData, cleanBehind, outMain, outSh, GW, GH, tilesX, tilesY, M);
+      native.rasterSplatsGpu(spU32, tileData, cleanBehind, outMain, outSh, GW, GH, tilesX, tilesY, M, !!hardDisc);
       gpuStats.splatsCalls++;
       gpuStats.splatsMs += performance.now() - t0;
       return { outMain, outSh: outSh ?? undefined };

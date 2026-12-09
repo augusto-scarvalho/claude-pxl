@@ -408,6 +408,7 @@ export class Project implements BuildCtx {
   readHook?: (path: string) => string;
   /** Set by a loader to support binary 3D files (e.g. `sdf.splats("capture.ply")`): raw bytes, path relative to the art file. */
   binHook?: (path: string) => Uint8Array;
+  model3dHook?: (path: string, opts?: Record<string, unknown>) => Splats;
   /** Set by a loader to support { png } and use("x.png"): the decoded image, path relative to the art file. */
   pngHook?: (path: string) => Img;
   /** Set by a loader for { frozen }: a path relative to the art file, absolute, and whether a file is there. */
@@ -2032,9 +2033,15 @@ export class Project implements BuildCtx {
       splats: (f: unknown, o: unknown = {}) => {
         try {
           if (typeof f === "string") {
-            if (!/\.ply$/i.test(f)) throw new PxError(`sdf.splats(path): expected a .ply file path, got ${JSON.stringify(f)}`);
-            if (!this.binHook) throw new PxError("sdf.splats(path) needs an art file on disk");
-            return parsePlySplats(this.binHook(f), (o ?? {}) as never);
+            if (/\.ply$/i.test(f)) {
+              if (!this.binHook) throw new PxError("sdf.splats(path) needs an art file on disk");
+              return parsePlySplats(this.binHook(f), (o ?? {}) as never);
+            }
+            if (/\.(glb|gltf|obj|stl)$/i.test(f)) {
+              if (!this.model3dHook) throw new PxError("sdf.splats(model) needs an art file on disk");
+              return this.model3dHook(f, (o ?? {}) as Record<string, unknown>);
+            }
+            throw new PxError(`sdf.splats(path): expected a .ply, .glb, .gltf, .obj, or .stl file path, got ${JSON.stringify(f)}`);
           }
           return makeSplats(f, o as never);
         } catch (e) { throw wrap(e).within("sdf.splats", this.callerLoc()); }

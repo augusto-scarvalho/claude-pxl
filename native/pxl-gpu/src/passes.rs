@@ -66,7 +66,7 @@ pub struct SplatParams {
   pub num_mats: u32,
   pub use_sh: u32,
   pub has_behind: u32,
-  pub _p0: u32,
+  pub hard_disc: u32,
 }
 
 #[repr(C)]
@@ -496,6 +496,7 @@ pub fn run_splats_gpu(
   tiles_x: u32,
   tiles_y: u32,
   num_mats: u32,
+  hard_disc: bool,
 ) -> Result<(), String> {
   let n_cells = (gw as usize) * (gh as usize);
   if out_main.len() != n_cells * 4 {
@@ -515,7 +516,7 @@ pub fn run_splats_gpu(
     num_mats,
     use_sh: u32::from(use_sh),
     has_behind: u32::from(behind.is_some()),
-    _p0: 0,
+    hard_disc: u32::from(hard_disc),
   };
 
   let mut guard = SCRATCH.lock().map_err(|_| "passes scratch poisoned".to_string())?;
