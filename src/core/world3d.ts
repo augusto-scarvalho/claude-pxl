@@ -219,7 +219,131 @@ export class World {
     }
     return out;
   }
+  /** Resolve a part ("oak" or "oak.canopy") into its compiled world-space distance evaluator and world AABB. */
+  private solidAt(ref: string, clock: Clock): { evalD: (wx: number, wy: number, wz: number) => number; lo: V3; hi: V3; pts: V3[] } | undefined {
+    const [name, sub] = ref.split(".");
+    if (!this.spec.parts[name]) throw new PxError(`world3d: no part '${name}' (it has: ${this.names.join(", ")})`);
+    const b = this.built(name);
+    if (b.density && !sub) return undefined;
+    const f = sub ? b.parts[sub] : b.field;
+    if (!f) throw new PxError(`world3d: part '${name}' has no solid '${sub ?? "field"}'`);
+    const at = this.place(name, clock);
+    const C = compile(f, clock);
+    // Compute world points & bounds (reusing points() sampling for exact carried positions)
+    const pts = this.points(ref, clock);
+    if (!pts.length) return undefined;
+    const bx = box(pts);
+    const evalD = (wx: number, wy: number, wz: number) => C.d(wx - at[0], wy - at[1], wz - at[2]);
+    return { evalD, lo: bx.lo, hi: bx.hi, pts };
+  }
+
+  /**
+   * Minimum signed 3D distance in meters between two solid parts (`partA`, `partB`, optionally `"part.sub"`):
+   * negative when intersecting, ~0 on contact, positive when separated.
+   */
+  clearance(partA: string, partB: string, clock: Clock = STILL): number {
+    const A = this.solidAt(partA, clock);
+    const B = this.solidAt(partB, clock);
+    if (!A || !B) return Infinity;
+    // Fast lower bound from world AABBs when well separated
+    const dx = Math.max(0, A.lo[0] - B.hi[0], B.lo[0] - A.hi[0]);
+    const dy = Math.max(0, A.lo[1] - B.hi[1], B.lo[1] - A.hi[1]);
+    const dz = Math.max(0, A.lo[2] - B.hi[2], B.lo[2] - A.hi[2]);
+    const boxDist = Math.hypot(dx, dy, dz);
+    if (boxDist > 0.35) return boxDist;
+    let best = Infinity;
+    for (const p of A.pts) {
+      const d = B.evalD(p[0], p[1], p[2]);
+      if (d < best) best = d;
+    }
+    for (const p of B.pts) {
+      const d = A.evalD(p[0], p[1], p[2]);
+      if (d < best) best = d;
+    }
+    return best;
+  }
+
+  /**
+   * Horizontal cross-section of a solid part at height `z` m (in world coordinates):
+   * returns `{ z, area, min, max, w, d, empty }`.
+   */
+  section(part: string, z: number, clock: Clock = STILL): {
+    z: number; area: number; min: [number, number] | null; max: [number, number] | null; w: number; d: number; empty: boolean;
+  } {
+    if (!Number.isFinite(z)) throw new PxError(`world.section(part, z): z must be a finite number in meters, got ${JSON.stringify(z)}`);
+    const [name, sub] = part.split(".");
+    if (!this.spec.parts[name]) throw new PxError(`world.section: no part '${name}' (it has: ${this.names.join(", ")})`);
+    const b = this.built(name);
+    const f = sub ? b.parts[sub] : b.field;
+    if (!f) throw new PxError(`world.section: '${part}' is not a solid`);
+    const at = this.place(name, clock);
+    const C = compile(f, clock);
+    const lz = z - at[2];
+    if (lz < C.lo[2] - 1e-4 || lz > C.hi[2] + 1e-4) {
+      return { z, area: 0, min: null, max: null, w: 0, d: 0, empty: true };
+    }
+    const spanX = Math.max(1e-4, C.hi[0] - C.lo[0]), spanY = Math.max(1e-4, C.hi[1] - C.lo[1]);
+    const step = Math.max(0.015, Math.min(0.06, Math.max(spanX, spanY) / 48));
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, hits = 0;
+    for (let y = C.lo[1] + step * 0.5; y <= C.hi[1]; y += step) {
+      for (let x = C.lo[0] + step * 0.5; x <= C.hi[0]; x += step) {
+        if (C.d(x, y, lz) <= 0) {
+          hits++;
+          const wx = x + at[0], wy = y + at[1];
+          if (wx < x0) x0 = wx;
+          if (wx > x1) x1 = wx;
+          if (wy < y0) y0 = wy;
+          if (wy > y1) y1 = wy;
+        }
+      }
+    }
+    if (!hits) return { z, area: 0, min: null, max: null, w: 0, d: 0, empty: true };
+    return {
+      z,
+      area: +(hits * step * step).toFixed(4),
+      min: [+x0.toFixed(3), +y0.toFixed(3)],
+      max: [+x1.toFixed(3), +y1.toFixed(3)],
+      w: +(x1 - x0 + step).toFixed(3),
+      d: +(y1 - y0 + step).toFixed(3),
+      empty: false,
+    };
+  }
+
+  /**
+   * Pairwise 3D assembly contact graph across all solid parts (plus ground contact):
+   * classifies each pair as `INTERSECTING`, `CONTACT`, `NEAR_GAP`, or `DISJOINT`.
+   */
+  contacts(clock: Clock = STILL, opts: { intersectTol?: number; contactTol?: number; nearGapTol?: number } = {}): ContactPair[] {
+    const iTol = opts.intersectTol ?? 0.08;
+    const cTol = opts.contactTol ?? 0.10;
+    const gTol = opts.nearGapTol ?? 0.25;
+    const solids = this.names.filter((n) => !!this.built(n).field);
+    const out: ContactPair[] = [];
+    const classify = (d: number): ContactState =>
+      d < -iTol ? "INTERSECTING" : d <= cTol ? "CONTACT" : d <= gTol ? "NEAR_GAP" : "DISJOINT";
+
+    for (let i = 0; i < solids.length; i++) {
+      for (let j = i + 1; j < solids.length; j++) {
+        const a = solids[i], b = solids[j];
+        const d = this.clearance(a, b, clock);
+        out.push({ a, b, state: classify(d), clearance: +d.toFixed(3) });
+      }
+      // Also classify part-to-ground clearance for unattached solid parts
+      const nm = solids[i], spec = this.spec.parts[nm];
+      if (!spec.on && !spec.attach && !spec.around) {
+        const s = this.solidAt(nm, clock);
+        if (s) {
+          const gd = s.lo[2];
+          out.push({ a: nm, b: "ground", state: gd < -iTol ? "INTERSECTING" : Math.abs(gd) <= cTol ? "CONTACT" : gd > cTol && gd <= gTol ? "NEAR_GAP" : "DISJOINT", clearance: +gd.toFixed(3) });
+        }
+      }
+    }
+    return out;
+  }
 }
+
+export type ContactState = "INTERSECTING" | "CONTACT" | "NEAR_GAP" | "DISJOINT";
+export interface ContactPair { a: string; b: string; state: ContactState; clearance: number }
 
 /** A rule of expect3d: above, on, apart, near, reaches, within; and two rules in time, before and while. */
 export type Rule = { above?: [string, string]; on?: [string, string]; apart?: [string, string]; near?: [string, string, number]; reaches?: [string, number[], number, number?]; within?: [string, number[][]]; before?: [Rule, Rule]; while?: [Rule, Rule] };

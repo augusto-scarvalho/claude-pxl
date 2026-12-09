@@ -475,8 +475,20 @@ declare global {
   }
   /** What a builder makes: a field (or a density and its look), named parts, details, decals, sockets. */
   interface PxBuilt { field?: PxSdf; density?: PxDensity; parts: Record<string, PxSdf>; details: Record<string, PxScatterOpts>; decals: Record<string, { asset: string; point: PxV3; views?: PxDecalViews; lit?: boolean | "surface"; glow?: boolean; mode?: "pin" | "wrap"; size?: number | "px"; up?: number[]; snap?: boolean | number; depth?: number; clean?: boolean }>; sockets: Record<string, PxV3> }
-  /** A scene as data: named parts by builders and relations; an edit of it, what changed, where a part stands. */
-  interface PxWorld { readonly kind: "world"; readonly names: string[]; edit(changes: Record<string, unknown>): PxWorld; changed(other: PxWorld): string[]; place(name: string, clock?: PxClock): PxV3; built(name: string): PxBuilt }
+  /** A scene as data: named parts by builders and relations; an edit of it, what changed, where a part stands, plus deterministic 3D clearance/section/contact queries. */
+  interface PxWorld {
+    readonly kind: "world"; readonly names: string[];
+    edit(changes: Record<string, unknown>): PxWorld;
+    changed(other: PxWorld): string[];
+    place(name: string, clock?: PxClock): PxV3;
+    built(name: string): PxBuilt;
+    /** Minimum signed 3D distance in meters between two solid parts (negative = intersecting, ~0 = contact, positive = separated). */
+    clearance(partA: string, partB: string, clock?: PxClock): number;
+    /** Horizontal cross-section of a solid part at height `z` m: `{ z, area, min, max, w, d, empty }`. */
+    section(part: string, z: number, clock?: PxClock): { z: number; area: number; min: [number, number] | null; max: [number, number] | null; w: number; d: number; empty: boolean };
+    /** Pairwise 3D assembly contact graph across solid parts (plus ground contact). */
+    contacts(clock?: PxClock, opts?: { intersectTol?: number; contactTol?: number; nearGapTol?: number }): { a: string; b: string; state: "INTERSECTING" | "CONTACT" | "NEAR_GAP" | "DISJOINT"; clearance: number }[];
+  }
   interface PxPartSpec { make: "tree" | "pine" | "bush" | "rock" | "house" | "crystal" | "mist" | "smoke" | (string & {}); params?: Record<string, unknown>; seed?: number; at?: number[] | ((c: PxClock) => number[]); on?: string; beside?: [string, string, number?]; around?: string; attach?: [string, string];
     /** s m along a path of [x, y] or [x, y, z] (a row: a part a post); kept clear of another's box seen from above, gap m */
     along?: [number[][], number]; apart?: [string, number?];

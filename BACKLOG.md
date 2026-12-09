@@ -1978,13 +1978,11 @@ High-ROI ideas extracted from auditing 20 external 3D, pixel-art, motion, and ag
   - **Two-sided foliage translucency (`leaf: true` on 3D materials)**: light leaves/petals/thin cloth from both sides with 50% shadow attenuation so 3D canopies stay luminous instead of turning into dark blobs.
   - **OKLab hue-locked ramp snapping + self-colored outlines (`outline: "self"`)**: penalize hue drift in OKLab when snapping shaded colors/imported SH splats, and step silhouette pixels 1–2 shades darker along their own ramp (auto-selout in 3D).
   - **Direct `.glb` → surfel splat sampling (`sdf.splats("model.glb")`)**: scatter surfels across imported mesh triangles (including rigged/animated clips) to render external 3D models through the GPU splats pipeline.
-- [ ] **Deterministic Animation, Motion & Flicker Gate in `pxl check` + `shot`** *(inspired by `enoch3712/spine-hero-skill`, `Sunghwan0112/spritecast`, `shapeshift-labs-ink-studio`)*:
-  - **Motion gate (`pxl check --motion`)**: zero-LLM checks measuring **foot-sliding** during stance contact, **loop closure** delta (last frame → frame 0 centroid/bbox seam), and unintended bbox overflow.
-  - **Flicker / pixel-boil detector**: scan consecutive frames for high-frequency `A ↔ B` strobe/boiling pixels (from 3D edges or flickering lights) and attribute offending light/effect sources.
-  - **8-direction head-size consistency check**: compare head width/height above the neck line across compass headings (`n..nw`) in turnaround families and warn if any diagonal shrinks/grows beyond tolerance.
-  - **Auto 2× close-up inspection (`pxl shot --focus head,feet`)**: append 2× zoomed foot-contact and head/face crops alongside contact sheets without manual `--at` math.
-  - **Timing-only `beats.json` extraction in `pxl study`**: extract anticipation/impact/hold/recovery beat timings from reference clips without tracing pixels.
-- [ ] **Pairwise 3D Assembly Contact Graph & Geometric Queries in `world3d`** *(inspired by `wrong-nebula/sculta`)*:
+- [x] **Wave 22 — Deterministic Animation, Motion & Flicker Gate in `pxl check` + `shot`** *(inspired by `enoch3712/spine-hero-skill`, `Sunghwan0112/spritecast`, `shapeshift-labs-ink-studio`)*:
+  - **Motion gate (`pxl check --motion`)**: zero-LLM checks measuring **foot-sliding** during stance contact, **loop closure** delta (last frame → frame 0 centroid/bbox seam), **A→B→A pixel-boil/flicker** detector, and **8-direction head-size consistency** across compass families (`n..nw`).
+  - **Auto 2× close-up inspection (`pxl shot --focus head,feet`)**: append 2× zoomed head/face, feet, torso, or center crops beneath contact sheets without manual `--at` math.
+  - *(Later/optional)* Timing-only `beats.json` extraction in `pxl study`.
+- [x] **Wave 22 — Pairwise 3D Assembly Contact Graph & Geometric Queries in `world3d`** *(inspired by `wrong-nebula/sculta`)*:
   - Classify nearby `world3d` part pairs in `pxl check` as `INTERSECTING`, `CONTACT`, `NEAR_GAP` (floating props a few cm off the floor/table), or `DISJOINT`, emitting **0 extra tokens on clean builds**.
   - Expose deterministic DSL queries `clearance(partA, partB)` (minimum 3D distance) and `section(part, z)` (horizontal cross-section area/bounds) for cleaner `expect3d` rules and collision-free placement.
 - [ ] **Native `.glb` (Static & Animated) → Pixel Art in DSL + GPU** *(inspired by `GodotPixelRenderer`, `DreamMixGames` / 80.lv, `TRELLIS-Studio`, `Charakuru`, `LATO.2`)*:

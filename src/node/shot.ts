@@ -390,3 +390,69 @@ export function clipFromDir(dir: string, name: string): { imgs: Img[]; ms: numbe
   const m = readMedia(p);
   return { imgs: m.frames, ms: m.ms };
 }
+
+export type FocusBand = "head" | "feet" | "torso" | "center";
+const FOCUS_ALIASES: Record<string, FocusBand> = {
+  head: "head", face: "head",
+  feet: "feet", foot: "feet",
+  torso: "torso", body: "torso",
+  center: "center",
+};
+
+/** Parse `--focus head,feet` into validated canonical focus bands. */
+export function parseFocus(raw: string): FocusBand[] {
+  const parts = raw.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (!parts.length) throw new PxError("--focus takes comma-separated bands: head, feet, torso, center (e.g. --focus head,feet)");
+  const out: FocusBand[] = [];
+  for (const p of parts) {
+    const f = FOCUS_ALIASES[p];
+    if (!f) throw new PxError(`--focus: unknown band '${p}' (use head, feet, torso, or center)`);
+    if (!out.includes(f)) out.push(f);
+  }
+  return out;
+}
+
+/**
+ * Extract 2x zoomed close-up crops (head/feet/torso/center) from one or more frames using opaque
+ * bounding boxes (zero manual `--at` coordinate math) and lay them out as a labelled focus strip.
+ */
+export function focusStrip(items: { name?: string; img: Img }[], bands: FocusBand[], bg = EMPTY): Img {
+  const cells: { img: Img; label: string }[] = [];
+  const multi = items.length > 1;
+  const pre = multi ? commonPrefix(items.map((it) => it.name ?? "")) : "";
+  for (const it of items) {
+    const b = it.img.bounds() ?? { x: 0, y: 0, w: it.img.w, h: it.img.h };
+    const pad = 2;
+    const x0 = Math.max(0, b.x - pad), x1 = Math.min(it.img.w, b.x + b.w + pad);
+    const crop = (ry0: number, ry1: number, rx0 = x0, rx1 = x1): Img => {
+      const cx0 = Math.max(0, Math.min(it.img.w - 1, rx0));
+      const cy0 = Math.max(0, Math.min(it.img.h - 1, ry0));
+      const cw = Math.max(1, Math.min(it.img.w - cx0, rx1 - cx0));
+      const ch = Math.max(1, Math.min(it.img.h - cy0, ry1 - cy0));
+      return it.img.sub(cx0, cy0, cw, ch).scale(2);
+    };
+    const tag = multi && it.name ? `${it.name.slice(pre.length) || it.name} ` : "";
+    for (const band of bands) {
+      let sub: Img;
+      if (band === "head") {
+        const y0 = Math.max(0, b.y - pad);
+        const y1 = Math.min(it.img.h, b.y + Math.max(8, Math.ceil(b.h * 0.46)) + pad);
+        sub = crop(y0, y1);
+      } else if (band === "feet") {
+        const y0 = Math.max(0, b.y + b.h - Math.max(6, Math.ceil(b.h * 0.32)) - pad);
+        const y1 = Math.min(it.img.h, b.y + b.h + pad);
+        sub = crop(y0, y1);
+      } else if (band === "torso") {
+        const y0 = Math.max(0, b.y + Math.floor(b.h * 0.32) - pad);
+        const y1 = Math.min(it.img.h, b.y + Math.ceil(b.h * 0.72) + pad);
+        sub = crop(y0, y1);
+      } else {
+        const cw = Math.max(8, Math.ceil(b.w * 0.45)), ch = Math.max(8, Math.ceil(b.h * 0.45));
+        const cx = b.x + Math.floor(b.w / 2), cy = b.y + Math.floor(b.h / 2);
+        sub = crop(cy - Math.floor(ch / 2) - pad, cy + Math.ceil(ch / 2) + pad, cx - Math.floor(cw / 2) - pad, cx + Math.ceil(cw / 2) + pad);
+      }
+      cells.push({ img: sub, label: `${tag}${band.toUpperCase()} 2X` });
+    }
+  }
+  return labelledCells(cells, Math.max(2, Math.min(8, cells.length)), bg);
+}

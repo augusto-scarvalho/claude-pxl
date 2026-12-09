@@ -28,7 +28,7 @@ import { storeLines } from "./store.ts";
 const EDGE_RINGS: ["steps" | "doubled" | "tips" | "bridges" | "notches" | "gaps" | "corners", number][] = [["steps", 0xe8202aff], ["doubled", 0xff8c14ff], ["tips", 0xd020d0ff], ["bridges", 0xd020d0ff], ["notches", 0x10c8e0ff], ["gaps", 0xffe020ff], ["corners", 0x20c040ff]];
 import { edit, inspect } from "./edit.ts";
 import { setKnobInSource } from "../core/world3d.ts";
-import { type Boxes, type Sockets, cellRow, clipFromDir, commonPrefix, diffRow, frameCount, frameTime, greyRow, labelledCells, labelledRows, membersRow, otherVersion, parseBgColor, pastLoop, shotChanges, shotDepthRow, shotFrame, shotRow, shotRowFromDir, stack } from "./shot.ts";
+import { type Boxes, type FocusBand, type Sockets, cellRow, clipFromDir, commonPrefix, diffRow, focusStrip, frameCount, frameTime, greyRow, labelledCells, labelledRows, membersRow, otherVersion, parseBgColor, parseFocus, pastLoop, shotChanges, shotDepthRow, shotFrame, shotRow, shotRowFromDir, stack } from "./shot.ts";
 import { analyzeMesh, loadModel3d, renderModelTurnaround, studyModel3d } from "./model3d.ts";
 import { exportBlendToGlb, importGlbToBlend } from "./blender.ts";
 import { help } from "./help.ts";
@@ -141,7 +141,7 @@ const USAGE = `pxl — pixel-art DSL
       One that changes nothing says so; one that never will (a flip of its own mirror, z in a layer
       sorted by y) is refused, saying why. --dry: the source lines it would change (- now, + after)
       and what would change in the picture, nothing written.
-  pxl check <art.px.js> [name...] [--frame N] [--readings] [--fix] [--edges] [--profile] [--gpu] [--gpu-adapter NAME]
+  pxl check <art.px.js> [name...] [--frame N] [--readings] [--fix] [--edges] [--motion] [--profile] [--gpu] [--gpu-adapter NAME]
       Every check describe makes that can warn (facing, front marker, lit side, parallel parts, feet
       on the ground, lettering), on every scene and rig the file defines (not those it includes, or
       just the named assets) and the front marker of any other asset that has one, from one load: the
@@ -158,7 +158,11 @@ const USAGE = `pxl — pixel-art DSL
       line on every sprite and anim, by hand or over a base (a 3D draft and its pass), naming what a
       reduction leaves at its edges: steps out of order, doubled line, tips, bridges, notches, gaps in
       the line, clipped corners (pxl help edges; shot rings them); on an anim, the holes that open
-      (clear pixels its figure encloses on frames where the first frame has none). --readings also lists what the lit-side rule read on every placement,
+      (clear pixels its figure encloses on frames where the first frame has none). --motion runs
+      deterministic animation checks: loop closure wrap jump, A->B->A pixel-boil/flicker, grounded
+      foot-sliding, and 8-direction head width/crown consistency across compass families. Pairwise
+      world3d assembly contact checks (INTERSECTING / floating NEAR_GAP) also run automatically with
+      zero output on clean scenes. --readings also lists what the lit-side rule read on every placement,
       warning or not, with a tally: to see where it agrees and where it can't tell; and each "own" line's room
       against the ground its genre says (on): its lightest, the ground's darkest, the gap and the floor. A scene's
       expect rules (beside, before, apart, inside, onGround, while) run at the frames it checks.
@@ -168,7 +172,7 @@ const USAGE = `pxl — pixel-art DSL
       what is placed by a relation to it moves too), searched without a model and written into the file
       where the number is (a computed one is said and left); it says each change, and the rules
       that held still hold (a scene's checked rebuilt before anything is written).
-  pxl shot <art.px.js> <name | a+b | sheet | group | glob> [<name> | <other.px.js>:<name> | <image or clip> ...] [--frames a,b,c | a-b | all] [--at x,y,w,h ...] [--cols N] [--scale N] [--bg #hex] [--labels] [--vs <git rev | file | dir>] [--diff] [--grey] [--depth] [--bands H] [--ref] [--boxes] [--sockets] [--gif [--every N] [--hold]] [--world [--every N]] [--gpu] [--gpu-adapter NAME] [--quiet | -q] [--out DIR | FILE.png | FILE.gif]
+  pxl shot <art.px.js> <name | a+b | sheet | group | glob> [<name> | <other.px.js>:<name> | <image or clip> ...] [--frames a,b,c | a-b | all] [--at x,y,w,h ...] [--focus head,feet] [--cols N] [--scale N] [--bg #hex] [--labels] [--vs <git rev | file | dir>] [--diff] [--grey] [--depth] [--bands H] [--ref] [--boxes] [--sockets] [--gif [--every N] [--hold]] [--world [--every N]] [--gpu] [--gpu-adapter NAME] [--quiet | -q] [--out DIR | FILE.png | FILE.gif]
   pxl shot <image or clip> [<image or clip> ...] [--frames a,b,c | a-b | all] [--at x,y,w,h ...] [--cols N] [--scale N] [--bg #hex] [--labels] [--grey] [--bands H] [--gif [--hold]] [--quiet | -q] [--out DIR | FILE.png | FILE.gif]
   pxl shot <model.glb | model.obj | model.stl | file.blend> [--pitch N] [--yaw N] [--dirs 1|4|5|8] [--size N] [--up z|y] [--bg #hex] [--scale N] [--grey] [--quiet | -q] [--out DIR | FILE.png]
       A picture to look at: those frames of the asset (numbered as for --frame; default 0; an anim's
@@ -189,7 +193,9 @@ const USAGE = `pxl — pixel-art DSL
       render, or two frames of one asset, --frames 0,N: its loop's seam); --grey adds it all again in
       values only (each pixel's lightness), to see the planes read before the color; --depth adds a
       3D depth diagnostic row (white nearest, dark farthest, amber for 2D overlays/heads/ink without
-      depth) to diagnose Z-buffer occlusion; --bands H splits a tall PNG/sheet vertically into
+      depth) to diagnose Z-buffer occlusion; --focus head,feet appends automatic 2x close-up crops
+      of the opaque figure's head/face, feet, torso, or center bands beneath the sheet (zero manual
+      --at coordinate math); --bands H splits a tall PNG/sheet vertically into
       numbered H-px bands (<stem>_0.png, _1.png...) for inspecting oversized reference sprite sheets; --ref draws
       the asset's ref: true layers over it (guide rows, a skeleton), as the build's previews do;
       --boxes outlines each shown frame's boxes (c.setBox), a colour a kind (hit red, hurt blue),
@@ -337,6 +343,8 @@ interface Args {
   bands?: number;
   readings?: boolean;
   edges?: boolean;
+  motion?: boolean;
+  focus?: FocusBand[];
   fix?: boolean;
   id?: string;
   find?: string;
@@ -443,6 +451,8 @@ function parse(argv: string[]): Args {
     else if (v === "--every") a.every = Number(val());
     else if (v === "--readings") a.readings = true;
     else if (v === "--edges") a.edges = true;
+    else if (v === "--motion") a.motion = true;
+    else if (v === "--focus") a.focus = parseFocus(val());
     else if (v === "--fix") a.fix = true;
     else if (v === "--id") a.id = val();
     else if (v === "--find") a.find = val();
@@ -808,7 +818,7 @@ export async function main(argv: string[]): Promise<number> {
         const runCheck = () => {
           const p = loadProject(file, { checksOnly: true });
           startWorkers(p, file, { checksOnly: true }, "check");
-          return { p, r: checkProject(p, { names: a.rest.length ? a.rest : undefined, frame: a.frame, file: basename(file), readings: a.readings, fix: a.fix, edges: a.edges }) };
+          return { p, r: checkProject(p, { names: a.rest.length ? a.rest : undefined, frame: a.frame, file: basename(file), readings: a.readings, fix: a.fix, edges: a.edges, motion: a.motion }) };
         };
         let report = "";
         const { p, r } = a.profile ? await profiled(runCheck).then(({ result, profile, left }) => { report = profileReport(profile, [file, ...result.p.files], [], left, result.p.offWhy, result.p.made); return result; }) : runCheck();
@@ -1155,9 +1165,19 @@ export async function main(argv: string[]): Promise<number> {
             rows.push(diffRow(x, y).img); rowLabels.push("diff");
             changes = shotChanges(x, y, f, a.at, Math.min(f.length, 12));
           }
-          const stacked = a.labels
+          const stackedBase = a.labels
             ? labelledRows(rows.map((img, i) => ({ img, label: rowLabels[i] ?? "diff" })))
             : stack(rows);
+          let stacked = stackedBase;
+          if (a.focus) {
+            const fItems: { name?: string; img: Img }[] = [];
+            for (const s of many) {
+              if ("png" in s) fItems.push({ name: s.name, img: readMedia(s.png!).frames[0] });
+              else if ("img" in s) fItems.push({ name: s.name, img: s.img! });
+              else { const p2 = proj(s.file!), fs = (s as { frames?: number[] }).frames ?? [0]; fItems.push({ name: s.name, img: shotFrame(p2, s.name, fs[0], a.ref, boxes, sockets) }); }
+            }
+            stacked = stack([stackedBase, focusStrip(fItems, a.focus, a.bg)]);
+          }
           const sheet = a.grey ? stack([stacked, greyRow(stacked)]) : stacked, k = a.scale ?? Math.max(1, Math.min(16, Math.floor(Math.sqrt(600000 / (sheet.w * sheet.h))), Math.floor(1568 / Math.max(sheet.w, sheet.h))));
           const path = directOut ?? join(outDir, "_shot", many.map((s) => s.name).join("+").replace(/[^\w.+-]/g, "_").slice(0, 100) + ".png");
           if (a.bands !== undefined) {
@@ -1217,7 +1237,10 @@ export async function main(argv: string[]): Promise<number> {
         }
         // as big as ~600k px allow (an image costs ~w*h/750 tokens: about what a preview costs), never
         // past the 1568 px a model is shown
-        const stacked = a.labels ? labelledRows(rows.map((img, i) => ({ img, label: rowLabels[i] ?? name }))) : stack(rows);
+        const stackedBase = a.labels ? labelledRows(rows.map((img, i) => ({ img, label: rowLabels[i] ?? name }))) : stack(rows);
+        const stacked = a.focus
+          ? stack([stackedBase, focusStrip([{ name, img: shotFrame(p, name, frames[0], a.ref, boxes, sockets) }], a.focus, a.bg)])
+          : stackedBase;
         const sheet = a.grey ? stack([stacked, greyRow(stacked)]) : stacked, k = a.scale ?? Math.max(1, Math.min(16, Math.floor(Math.sqrt(600000 / (sheet.w * sheet.h))), Math.floor(1568 / Math.max(sheet.w, sheet.h))));
         const base = directOut ? directOut.replace(/\.png$/i, "") : join(outDir, "_shot", name.replace(/[^\w.-]/g, "_")), path = directOut ?? base + ".png", last = join(outDir, "_shot", `${fileTag(file)}.${name.replace(/[^\w.-]/g, "_")}`);
         if (a.bands !== undefined) {

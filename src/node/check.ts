@@ -12,6 +12,7 @@ import { type Color, parseHex, toHex } from "../core/color.ts";
 import type { Img } from "../core/image.ts";
 import type { Item, World } from "../core/model.ts";
 import { type Knob, fixRule, runExpects, turnKnob } from "../core/world3d.ts";
+import { checkFlicker, checkFootSlide, checkHeadConsistency, checkLoopClosure, compassParts } from "../core/motion-check.ts";
 import { type Frame2d, type Knob2d, type Rule2d, type Shift, fixRule2d, moveInSource, nameAll, namesOf, runRules2d } from "../core/expect.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 import { loadProject } from "./load.ts";
@@ -438,14 +439,14 @@ function shrinkBases(p: Project): Set<string> {
  * that name (not those it includes), unless `names` are given. `frame` / `frames`: those frames of
  * each animated scene only, instead of all of them.
  */
-export function checkProject(p: Project, opts: { names?: string[]; frame?: number; frames?: number[]; file?: string; readings?: boolean; fix?: boolean; edges?: boolean | "shot" } = {}): CheckResult {
+export function checkProject(p: Project, opts: { names?: string[]; frame?: number; frames?: number[]; file?: string; readings?: boolean; fix?: boolean; edges?: boolean | "shot"; motion?: boolean } = {}): CheckResult {
   const reads = new Set<string>(), tally = { agree: 0, against: 0, unclear: 0 };
   const imgHashes = new WeakMap<Img, number>(), imgHash = (im: Img) => { let h = imgHashes.get(im); if (h === undefined) imgHashes.set(im, (h = hash(im.data))); return h; };
   const lines: string[] = [], notes: string[] = [];
   let scenes = 0, rigs = 0, others = 0, frames = 0, distinct = 0, sprites = 0;
   // a rule only runs where the art says what it needs (a light, a ground, a height, a front marker):
   // count where it did, so "no warnings" isn't read as "checked"
-  const ran = { front: 0, light: 0, read: 0, feet: 0, ground: 0, text: 0, parts: 0, lines: 0, stand: 0, views: 0, poses: 0, boxes: 0, genre: 0, ink: 0, material: 0, black: 0, edge: 0, room: 0, frozen: 0, cards: 0, density: 0, edges: 0 };
+  const ran = { front: 0, light: 0, read: 0, feet: 0, ground: 0, text: 0, parts: 0, lines: 0, stand: 0, views: 0, poses: 0, boxes: 0, genre: 0, ink: 0, material: 0, black: 0, edge: 0, room: 0, frozen: 0, cards: 0, density: 0, edges: 0, motion: 0, motionFam: 0, contacts: 0 };
   let cellsBy: Map<string, string[]> | undefined;
   // (the grounds the genres say, from their kits' palettes, read once)
   const kits = new Map<string, ReturnType<typeof genreRoles>>();
@@ -753,7 +754,66 @@ export function checkProject(p: Project, opts: { names?: string[]; frame?: numbe
       });
     }
   }
+  // --motion: deterministic loop closure, pixel-boil/flicker, foot-sliding, and 8-direction head-size consistency
+  if (opts.motion) {
+    const targets = (opts.names ?? p.order.filter(own)).filter((nm) => p.assets.has(nm) && !shrunkOnly.has(nm));
+    const compassFamilies = new Map<string, { dir: string; img: Img }[]>();
+    for (const nm of targets) {
+      const def = p.assets.get(nm)!;
+      if (def.kind === "anim" && !def.opts.world) {
+        const tl = p.timeline(nm);
+        const fr = p.frames(nm).map((f) => f.img);
+        if (fr.length >= 2) {
+          ran.motion++;
+          const isLoop = !(tl?.once);
+          const wLoop = checkLoopClosure(nm, fr, isLoop);
+          if (wLoop) lines.push(wLoop);
+          const wBoil = checkFlicker(nm, fr, isLoop);
+          if (wBoil) lines.push(wBoil);
+          const wSlide = checkFootSlide(nm, fr);
+          if (wSlide) lines.push(wSlide);
+        }
+      }
+      const cp = compassParts(nm);
+      if (cp) {
+        const [fam, dir] = cp;
+        const list = compassFamilies.get(fam) ?? compassFamilies.set(fam, []).get(fam)!;
+        list.push({ dir, img: p.image(nm) });
+      }
+    }
+    for (const [fam, list] of compassFamilies) {
+      if (list.length < 4) continue;
+      ran.motionFam++;
+      lines.push(...checkHeadConsistency(fam, list));
+    }
+  }
+  // world3d pairwise 3D assembly contact graph (0 extra tokens on clean builds; flags unexpected INTERSECTING or floating NEAR_GAP)
+  if (!opts.names && p.worlds.length) {
+    const checkedWorlds = new Set<unknown>();
+    for (const wEntry of p.worlds) {
+      if (!isOwn(wEntry.loc) || checkedWorlds.has(wEntry.world)) continue;
+      checkedWorlds.add(wEntry.world);
+      const W = wEntry.world;
+      const pairs = W.contacts();
+      if (!pairs.length) continue;
+      ran.contacts += pairs.length;
+      for (const pair of pairs) {
+        const sa = W.spec.parts[pair.a], sb = pair.b === "ground" ? undefined : W.spec.parts[pair.b];
+        if (pair.state === "INTERSECTING") {
+          // Skip pairs deliberately joined by on/attach/around
+          if (pair.b === "ground") continue;
+          if (sa?.on === pair.b || sb?.on === pair.a || sa?.attach?.[0] === pair.b || sb?.attach?.[0] === pair.a || sa?.around === pair.b || sb?.around === pair.a) continue;
+          lines.push(`world3d${wEntry.loc ? ` (${wEntry.loc})` : ""} › WARNING: assembly contact: ${pair.a} <-> ${pair.b} INTERSECTING (${pair.clearance.toFixed(2)} m)`);
+        } else if (pair.state === "NEAR_GAP" && pair.b === "ground") {
+          // Floating solid part a few cm off the ground without on/attach
+          lines.push(`world3d${wEntry.loc ? ` (${wEntry.loc})` : ""} › WARNING: assembly contact: ${pair.a} <-> ground NEAR_GAP (+${pair.clearance.toFixed(2)} m floating)`);
+        }
+      }
+    }
+  }
   if (rulesAll) run.push(`expects ${rulesAll} (${rulesHeld} held)`);
+  if (ran.contacts) run.push(`3d contacts on ${ran.contacts} pair${ran.contacts > 1 ? "s" : ""}`);
+  if (ran.motion || ran.motionFam) run.push(`motion on ${ran.motion} anim${ran.motion === 1 ? "" : "s"}${ran.motionFam ? ` (${ran.motionFam} compass famil${ran.motionFam === 1 ? "y" : "ies"})` : ""}`);
   if (ran.stand) run.push(`standing on ${ran.stand}`);
   if (ran.text) run.push(`lettering on ${ran.text}`);
   if (ran.lines) run.push(`lines on ${ran.lines}`);
