@@ -1996,10 +1996,10 @@ High-ROI ideas extracted from auditing 20 external 3D, pixel-art, motion, and ag
   - **Pose stress-test (`kit.stressTest(partSpec)`)**: auto-render any new headwear/garment/weapon across 6 extreme poses (`idle`, `walk`, `highkick`, `uppercut`, `crouch`, `mount`) and flag clipping/gaps in one command.
   - **Scalp/shoulder-anchored hair & capes** *(principle from `SAFE-Hair`)*: anchor procedural 3D hair/cloak strands to canonical skull/shoulder roots with torso collision bounds so they never clip through the chest across 8 headings.
   - **Optional `.bvh` / skeleton JSON → `rig3d` `Pose` importer**: lightweight pure-Node converter letting external mocap or Kimodo/MotionBricks trajectories drive `rig3d` keyframes.
-- [ ] **Persistent Ground Consequences & Living Atmosphere** *(inspired by `shapeshift-labs-ink-studio`, `invertedworld/coast`)*:
-  - **Accumulated ground marks**: persistent footprints, weapon drags, or scorch marks carried across frames of a loop in `mesh()` / 2D scenes.
-  - **Looping ambient fauna (`critters()`)**: compact looping primitive (`butterfly`, `bird`, `firefly`, `fish`) matching `clouds()` and `plume()`.
-  - **Parametric `timeOfDay(t)` lighting preset** (`0..1` dawn → noon → dusk → night): returns coherent `{ light, sun, sky, fog, ambient }` bundles to relight any 2D or HD-2D scene in one line.
+- [x] **Wave 24 — Persistent Ground Consequences & Living Atmosphere** *(inspired by `shapeshift-labs-ink-studio`, `invertedworld/coast`)*:
+  - **Accumulated ground marks (`groundMarks()`)**: deterministic, seekable persistent footprints, weapon drags, scorch marks (with hot fresh ember `img.emit`), splashes, and craters carried across loop frames in 2D scenes and HD-2D `perspective()` floors (`src/core/atmosphere.ts`).
+  - **Looping ambient fauna (`critters()`)**: seamless integer-harmonic looping primitive (`"butterfly"`, `"bird"`, `"firefly"` with auto-`img.emit`, `"fish"`) matching `clouds()` and `plume()`.
+  - **Parametric `timeOfDay(t)` lighting preset** (`0..1` or `"dawn" | "morning" | "noon" | "golden" | "dusk" | "twilight" | "night"`): returns coherent `{ light, light2d, sun, sky, fog, ambient, ambientColor, skyTop, skyHorizon, phase, night }` bundles ready for `mesh()`, `lighting()`, `relight()`, and `post()`.
 - [ ] **Multi-Axis Compare Metrics, Engine Exporters & Agent Workflow Polish** *(inspired by `gokayfem/image-to-sculpt`, `arjun988/blender-skills`, `neokrasav4ik/aibrush`, `OmniFabric`)*:
   - **`pxl compare --metrics`**: report independent measurements (silhouette IoU, chamfer/outline distance, height/width band ratios, palette delta) instead of a single collapsed score; optional 3D build-step timelapse export.
   - **Ultra-compact optional MCP server** *(inspired by `sculta`)*: expose 4–5 fused tools (`shot`, `describe`, `check`, `inspect`, `edit`) under ~1,000 schema tokens for MCP-first agents.

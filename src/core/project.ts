@@ -15,6 +15,7 @@ import { FORM_OPTS } from "./form.ts";
 import { VOLUME_OPTS } from "./volume.ts";
 import { SPLAT_OPTS, Splats, makeSplats } from "./splats.ts";
 import { type Model3DFacesOpts, type Model3DMesh, type Model3DRenderOpts, type Model3DSource, modelToMeshFaces } from "./model3d-render.ts";
+import { CRITTERS_OPTS, MARKS_OPTS, type TimeOfDayOpts, timeOfDay } from "./atmosphere.ts";
 import { scatter } from "./scatter.ts";
 import { DECAL_OPTS, hasHeadingViews } from "./decal.ts";
 import { BUILDERS, type Built, PX, atPpm, defineBuilder, remakeable } from "./builders.ts";
@@ -90,6 +91,8 @@ export const SIGNATURES: Record<string, string> = {
   scroll: "name:s y:n per:n ?opts:o",
   clouds: "opts:o",
   plume: "x:n y:n keys:s ?opts:o",
+  critters: "kind:s ?opts:o",
+  groundMarks: "events:E ?opts:o",
   smoke: "x:n y:n keys:S ?opts:o",
   weather: "view:o opts:o",
   particles: "emit:f keys:S ?opts:o",
@@ -170,6 +173,8 @@ export const OP_OPTS: Record<string, string[]> = {
   scroll: ["x", "y", "frame", "axis"],
   clouds: ["y", "gap", "w", "h", "n", "seed", "keys", "x", "empty", "sizes", "frame"],
   plume: ["every", "life", "rise", "wind", "inertia", "size", "young", "seed", "frame", "light", "view", "at", "thin", "steady"],
+  critters: CRITTERS_OPTS,
+  groundMarks: MARKS_OPTS,
   smoke: SMOKE_OPTS,
   weather: WEATHER_OPTS,
   particles: ["x", "y", "trail", "size"],
@@ -256,6 +261,7 @@ function checkArgs(name: string, args: unknown[]): void {
       case "o": if (typeof v !== "object" || v === null || Array.isArray(v)) bad("an options object"); break;
       case "b": if (typeof v !== "boolean") bad("true/false"); break;
       case "f": if (typeof v !== "function") bad("a function"); break;
+      case "E": if (!Array.isArray(v) && typeof v !== "function") bad("an array of mark events or a function/route (f) => event"); break;
       case "G": if (typeof v !== "function" && (typeof v !== "object" || v === null || Array.isArray(v))) bad("(x, z, col, row) => key, or a drawn asset laid on the ground: { tex, texel?, at? }"); break;
       case "v": if (typeof v !== "function" && !["side", "top", "iso"].includes(v as string) && (typeof v !== "object" || v === null || Array.isArray(v))) bad("a camera: perspective(...) or its { w, horizon, eye, ... }, an orthographic view (\"side\", \"top\", \"iso\" or { kind, yaw, pitch, origin, grid }), or a function from a point to [col, row, depth]"); break;
     }
@@ -2211,6 +2217,15 @@ export class Project implements BuildCtx {
       if (typeof x !== "number" || typeof y !== "number" || typeof z !== "number" || typeof size !== "number" || !(size > 0) || !Array.isArray(at) || at.length !== 2 || !at.every(Number.isFinite))
         throw new PxError(`iso(x, y, z = 0, size = 16, at = [0, 0]): invalid arguments`, this.callerLoc());
       return [at[0] + ((x - y) * size) / 2, at[1] + ((x + y) * size) / 4 - (z * size) / 2];
+    };
+    /** Parametric 24h lighting & atmosphere bundle (`0..1` or `"dawn" | "noon" | "golden" | "dusk" | "night"`). */
+    env.timeOfDay = (t: unknown, opts: unknown = {}) => {
+      const loc = this.callerLoc();
+      try {
+        if (!isPlainObject(opts)) throw new PxError('timeOfDay(t, { side?, azimuth?, elevation?, haze? })');
+        checkKeys("timeOfDay", opts, ["side", "azimuth", "elevation", "haze"]);
+        return timeOfDay(t as number | string, opts as TimeOfDayOpts);
+      } catch (e) { throw wrap(e).within("timeOfDay", loc); }
     };
 
     for (const name of [...OPS, "clip", "deform", "lighting", "glow", "post"]) {

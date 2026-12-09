@@ -14,6 +14,7 @@ export * from "./form.ts";
 export * from "./inked.ts";
 export * from "./motion-check.ts";
 export * from "./model3d-render.ts";
+export * from "./atmosphere.ts";
 export * from "./light.ts";
 export * from "./glow.ts";
 export * from "./normals.ts";

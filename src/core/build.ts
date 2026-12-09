@@ -36,13 +36,13 @@ export interface BuildCtx extends Resolver {
 }
 
 /** Ops that read the frame and the loop (c.frame, c.frames), as a function can. */
-const CLOCKED = new Set(["surface", "voxels", "volume", "splats", "model3d", "decal", "draw3d", "flame", "scroll", "clouds", "plume", "effect", "smoke", "weather", "particles", "trail", "cast", "shake"]);
+const CLOCKED = new Set(["surface", "voxels", "volume", "splats", "model3d", "decal", "draw3d", "flame", "scroll", "clouds", "plume", "critters", "groundMarks", "effect", "smoke", "weather", "particles", "trail", "cast", "shake"]);
 /** Does any item draw with a function or a clocked op (top level, in layers, frames, clips, plates)? */
 export function drawsWithFunctions(items: Item[]): boolean {
   return items.some((v) => typeof v === "function" || (isLayer(v) && drawsWithFunctions(v.items)) || (isOp(v) && (CLOCKED.has(v.name) || drawsWithFunctions(v.args as Item[]))));
 }
 /** Ops whose arguments may hold user JS closures (fields, shaders, emitters, paths). */
-const ART_OPS = new Set(["warp", "plane", "terrain", "mesh", "sprites3d", "surface", "voxels", "volume", "splats", "decal", "draw3d", "particles", "trail", "cast", "shake", "weather"]);
+const ART_OPS = new Set(["warp", "plane", "terrain", "mesh", "sprites3d", "surface", "voxels", "volume", "splats", "decal", "draw3d", "groundMarks", "particles", "trail", "cast", "shake", "weather"]);
 function hasFunc(v: unknown, depth = 0): boolean {
   if (typeof v === "function") return true;
   if (!v || typeof v !== "object" || depth > 2) return false;

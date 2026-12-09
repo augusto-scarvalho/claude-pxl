@@ -485,6 +485,16 @@ declare global {
     w?: number; h?: number; n?: number; headings?: (string | number)[];
     frames?: number; fps?: number; pivot?: PxPivot; selout?: boolean | number; floor?: string; loop?: boolean;
   }
+  interface PxTimeOfDay {
+    t: number; phase: "night" | "dawn" | "morning" | "noon" | "afternoon" | "dusk"; night: number;
+    light: PxV3; light2d: [number, number];
+    sun: { color: string; strength: number }; sky: { color: string; strength: number };
+    fog: { color: string; near: number; far: number; density: number };
+    ambient: number; ambientColor: string; skyTop: string; skyHorizon: string;
+  }
+  interface PxCrittersOpts { count?: number; n?: number; x?: number; y?: number; w?: number; h?: number; keys?: string | string[]; size?: number; speed?: number; seed?: number; emit?: boolean | number; frame?: number }
+  interface PxMarkEvent { at: number[]; frame: number; kind?: "footprint" | "drag" | "scorch" | "splash" | "crater"; dir?: number | [number, number]; size?: number; key?: string; emit?: boolean }
+  interface PxGroundMarksOpts { kind?: "footprint" | "drag" | "scorch" | "splash" | "crater"; keys?: string | string[]; shade?: number | boolean; life?: number; fade?: number; loop?: boolean; view?: PxPerspective; size?: number; step?: number }
   /** sdf.scatter's options: on a material or where, how many a square meter, facing up, lit only, turned, sizes, the brush, tone steps, its material, seed, light, flutter. */
   interface PxScatterOpts {
     on?: string | string[]; where?: (p: PxV3, n: PxV3) => unknown; count?: number; up?: number; lit?: boolean; orient?: "normal" | "up" | number[];
@@ -927,6 +937,10 @@ declare global {
     clouds(opts: PxClouds): void;
     /** Smoke, steam or dust from a point, in a loop that closes. */
     plume(x: number, y: number, keys: string, opts?: PxPlume): void;
+    /** Seamless looping ambient fauna ("butterfly" | "bird" | "firefly" | "fish"). */
+    critters(kind: "butterfly" | "bird" | "firefly" | "fish", opts?: PxCrittersOpts): void;
+    /** Deterministic accumulated ground marks (footprints, drags, scorch marks, splashes, craters) across frames. */
+    groundMarks(events: PxMarkEvent[] | ((f: number) => PxMarkEvent | PxMarkEvent[] | { at?: number[]; air?: boolean; dir?: string } | null | undefined), opts?: PxGroundMarksOpts): void;
     /** Smoke of a shape: a column on a path, a puff, a bank drifting, a ring spreading (keys lit, middle, shaded). */
     smoke(x: number, y: number, keys: string | string[], opts?: PxSmoke): void;
     /** Snow or rain in the air a perspective() camera looks through, in meters, closing on the loop, hidden behind mesh()'s depth; gives back what it used. */
@@ -1137,6 +1151,12 @@ declare global {
   function scroll(name: string, y: number, per: number, opts?: { x?: number; y?: number; frame?: number; axis?: "x" | "y" }): PxOp;
   function clouds(opts: PxClouds): PxOp;
   function plume(x: number, y: number, keys: string, opts?: PxPlume): PxOp;
+  /** Seamless looping ambient fauna ("butterfly" | "bird" | "firefly" | "fish"). */
+  function critters(kind: "butterfly" | "bird" | "firefly" | "fish", opts?: PxCrittersOpts): PxOp;
+  /** Deterministic accumulated ground marks (footprints, drags, scorch marks, splashes, craters) across frames. */
+  function groundMarks(events: PxMarkEvent[] | ((f: number) => PxMarkEvent | PxMarkEvent[] | { at?: number[]; air?: boolean; dir?: string } | null | undefined), opts?: PxGroundMarksOpts): PxOp;
+  /** Parametric 24h lighting & atmosphere preset (`0..1` or `"dawn" | "noon" | "golden" | "dusk" | "night"`). */
+  function timeOfDay(t: number | string, opts?: { side?: "left" | "right"; azimuth?: number; elevation?: number; haze?: number }): PxTimeOfDay;
   /** Smoke of a shape: a column on a path, a puff, a bank drifting, a ring spreading (keys lit, middle, shaded). */
   function smoke(x: number, y: number, keys: string | string[], opts?: PxSmoke): PxOp;
   /** Snow or rain in the air a perspective() camera looks through, in meters, closing on the loop, hidden behind mesh()'s depth. */
