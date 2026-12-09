@@ -374,6 +374,7 @@ on the ground, not over it: tufts at the edges of paths and at the foot of trees
   drawn solid; thick smoke a faint one, `veil: 0.3`), and doesn't light anything unless it has `emit`
   on it (two lanterns on one sprite: `light: { each: true }`, a lamp for each). Draw smoke in 2-3 alpha levels
   in clusters, as its tones would be (50%, 70%, 85%), not as a smooth fade.
+- **Speed on HD-2D dioramas (CPU and optional GPU):** chain `mesh()` straight into `post()` without mutating pixels between them (`M.texture` procedural callbacks and `SunMap` shadows stay fast on `--gpu` too). Probe `pxl --gpu-list` once on heavy HD-2D scenes; on CPU-only hosts iterate with `--frames`, `--every N`, and `--no-preview` (`pxl help gpu`).
 
 ### A diorama after a reference: its camera, a ship, wood
 
@@ -1029,6 +1030,7 @@ A thing that turns, sways or is seen from several cameras can be described once 
 and drawn as pixel art (`PXL help sdf`; `examples/sdf/`). A billboard tree drawn so (the nature kit's
 `_spruce` and `_snag`, `make3d.spruce` and `make3d.snag`): a material's `hem` and `strokes`, a back light's `rim: 0.85`. What held, from building them:
 
+- **Keeping 3D renders fast on both CPU and GPU:** wrap SDF callbacks in `pure({ ... }, fn)` (disk cache + CPU threads on CPU, bytecode LRU on GPU), and prefer analytical primitives and `j.sweep()` over custom `sdf.field()` callbacks for large solids (`pxl help gpu`).
 - **Four kinds, never one.** A distance (`sdf.*` — including `sdf.lathe()` for revolved vessels/domes,
   `sdf.prism()` for beveled extruded polygons, `sdf.orient()` for axis alignment, `field.grow()` for
   thickness/shelling, closed half-space polytopes in `sdf.intersect()`, and `field.mat({ override: true })`

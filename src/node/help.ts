@@ -166,8 +166,9 @@ export function help(term?: string, opts: { all?: boolean; usage?: string } = {}
     out.push(`[guides: ${secs.length} sections]`, ...list.map((s) => `  pxl help "${gname(s.file)} ${s.head}" (${k(s.text.length)})`), ...(secs.length > list.length ? [`  (…${secs.length - list.length} more)`] : []));
   }
   // other places in the reference that mention it: a line each (a paragraph counts only when it names
-  // it in code: "loops that wrap seamlessly" is not `wrap`)
-  const mention = all.filter((e) => !own.includes(e) && !own.some((o) => (o as { block?: Entry }).block === e) && (e.row ? word.test(e.text) : inCode.test(e.text)));
+  // it in code: "loops that wrap seamlessly" is not `wrap`), skipping sections already printed whole
+  const inRefWhole = (e: Entry) => refWhole.some((s) => e.section === s.head || e.section.endsWith(` > ${s.head}`));
+  const mention = all.filter((e) => !own.includes(e) && !own.some((o) => (o as { block?: Entry }).block === e) && !inRefWhole(e) && (e.row ? word.test(e.text) : inCode.test(e.text)));
   const shown = opts.all ? mention : mention.slice(0, FEW.mention);
   if (shown.length) out.push(`[reference.md: also mentioned in]`);
   for (const e of shown) {

@@ -241,7 +241,7 @@ Run `pxl` with no arguments to print every command and option. See
 | Read | What's inside |
 | --- | --- |
 | [Fork differences](docs/fork-differences.md) | Everything this fork adds over the original `crsolver/claude-pxl`. |
-| [Performance notes](docs/perf-notes.md) | Profiling, caching, multithreading, and render speed measurements. |
+| [Performance notes](docs/perf-notes.md) | Profiling, caching, multithreading, optional Rust `wgpu` GPU acceleration (`--gpu`), and render speed measurements. |
 | [Feature write-ups](docs/tier1-tier2-improvements.md) | Notes on [engine & DSL upgrades](docs/tier1-tier2-improvements.md), [mounts & cavalry kit](docs/mounts-improvements.md), and [animation/FX upgrades](docs/fire-slime-improvements.md). |
 | [Backlog](BACKLOG.md) | Ideas and open items planned for future work. |
 
@@ -502,13 +502,18 @@ node --test test/docs.test.ts                        # one test file, while you 
 PXL_EXAMPLES=hd2d node --test test/examples.test.ts  # the examples' check on one folder
 npm run test:quick                                   # every test but the two slowest
 npm run check                                        # type check + every test, before a commit
+npm run build:gpu                                    # optional: compile native Rust wgpu GPU addon (requires Rust toolchain)
+pxl --gpu-list                                       # inspect detected GPU adapters and CPU vs --gpu verdict
 ```
 
 How long each takes, and what makes a run check everything again: [Tests](docs/agents.md#tests).
+Optional GPU acceleration (`--gpu`, `PXL_GPU=1`, `serve --gpu`, `@pxl/gpu-*` prebuilds) is strictly opt-in
+and falls back cleanly to CPU on machines without a hardware GPU (`pxl help gpu`).
 
 ```
 src/core/     engine, no Node APIs: image, palette + ramps, canvas ops, build, trace, project, study
-src/node/     vm sandbox loader, PNG/GIF encoders, outputs, CLI, live server
+src/node/     vm sandbox loader, PNG/GIF encoders, outputs, CLI, live server, optional GPU bridge
+native/       optional Rust wgpu N-API addon (`native/pxl-gpu/`, compiled only via `npm run build:gpu`)
 src/viewer/   browser viewer (served type-stripped; no bundler)
 types/        pxl.d.ts globals for editor support in .px.ts files
 scripts/      the maintainers' scripts, below
@@ -520,6 +525,8 @@ test/         node:test suites
 | Script | What it does |
 | --- | --- |
 | `scripts/build.js` | writes `dist/` for npm installs |
+| `scripts/build-gpu.js` | builds the optional Rust `wgpu` native addon into `native/pxl-gpu/pxl_gpu.node` (`npm run build:gpu`) |
+| `scripts/pack-gpu.js` | packages a built `pxl_gpu.node` into an installable `@pxl/gpu-<platform>-<arch>` prebuild directory (`npm run pack:gpu`) |
 | `scripts/blender_pxl.py` | headless Blender worker invoked by `pxl blender` for `.blend` ↔ `.glb` conversion and multi-angle renders |
 | `scripts/gallery.ts` | regenerates `docs/gallery/` from the examples (`--out DIR` to look first, `--every N` for a quick look; `--lib`: the library's sheets) |
 | `scripts/calibrate.ts` | scores `pxl study` against the examples' own source |

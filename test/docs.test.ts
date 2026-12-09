@@ -80,6 +80,10 @@ test("docs: every guide section the guides send the agent to prints; a command's
   for (const cmd of usage.keys()) assert.match(await help(cmd), new RegExp(`^\\[pxl --help\\]\\n {2}pxl ${cmd}\\b`), `pxl help ${cmd}`);
   // a method by its name after the dot: box() and sdf.box, the shorter first, each labelled
   assert.match(await help("box"), /^\[reference\.md: Ops > Shapes\] box\n[^\n]*\n\[reference\.md: Ops > Fields in 3D\] sdf\.box\n\| `sdf\.sphere/);
+  // `pxl help gpu` prints the dedicated GPU acceleration section cleanly without repeating it in mentions
+  const gpuHelp = await help("gpu");
+  assert.match(gpuHelp, /^\[reference\.md: GPU acceleration\]\n### GPU acceleration/m);
+  assert.doesNotMatch(gpuHelp, /CLI > GPU acceleration:/);
 });
 
 test("docs: every op and DSL global is in the reference, and every example the examples' list names exists", () => {

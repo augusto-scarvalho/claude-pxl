@@ -256,7 +256,8 @@ Useful options:
 | measure one thing moving in a reference | `pxl study ref.gif --at x,y,w,h` (its box every frame, its spacing; the region in the drawing's own pixels, as `shot` shows it) |
 | move, recolor, flip or add a thing in a scene without reading the file | `pxl inspect art.px.js meadow --find red`, then `pxl edit` ([above](#relations-rules-and-edits-by-name)) |
 | fix a scene's rule that fails (a gap too wide, the rock inside the house) | `pxl check art.px.js --fix` changes the one number that makes it hold and says which |
-| turn an exported 3D model or Gaussian splat `.ply` round | `pxl serve art.px.js`, then the viewer's "3D" link |
+| turn an exported 3D model or Gaussian splat `.ply` round | `pxl serve art.px.js`, then the viewer's "3D" link (`pxl serve art.px.js --gpu` keeps the GPU warm across reloads on heavy 3D/HD-2D scenes) |
+| check if this machine has a hardware GPU for heavy 3D/HD-2D/GIF work | `pxl --gpu-list` (prints adapters and a CPU vs `--gpu` verdict; see `pxl help gpu`) |
 
 `pxl check` makes every check `describe` can warn on (facing, feet on the ground, lit side,
 lettering, and more) on every scene at every frame, and exits 1 when it finds anything. Its LOOK lines don't fail it: they point at the L-corners and jaggies of
@@ -352,6 +353,8 @@ completion.
 - **The computer slows to a crawl.** A long scene's build or check keeps a core busy for minutes
   (pxl runs below normal priority) and pxl's own test run several: run one at a time, look with
   `pxl shot` (one asset, the frames you name) rather than a whole `build`, and stop `pxl serve`
-  when you're done with it.
+  when you're done with it. On a machine with a hardware GPU and the optional native addon
+  (`pxl --gpu-list`), pass `--gpu` (or set `PXL_GPU=1`) on heavy HD-2D, 3D, or long-GIF commands
+  (`pxl help gpu`); on CPU-only laptops, wrap 3D callbacks in `pure()` and use `--only`/`--every`.
 - **Running an example filled the repository with `out/` folders.** Commands write next to the art
   file; pass `--out <some scratch folder>`. `out/` is ignored by git.

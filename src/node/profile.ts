@@ -16,7 +16,7 @@ import { pureSaid } from "./pure.ts";
 import { DISK_MS, paintSaid, storeSaid } from "./store.ts";
 import { threadsSaid } from "./threads.ts";
 import { workersSaid } from "./workers.ts";
-import { gpuSaid } from "./gpu.ts";
+import { gpuProfileHint, gpuSaid } from "./gpu.ts";
 
 interface Node { id: number; callFrame: { functionName: string; url: string; lineNumber: number } }
 interface CpuProfile { nodes: Node[]; samples: number[]; timeDeltas: number[] }
@@ -82,6 +82,8 @@ export function profileReport(profile: CpuProfile, art: string[], times: [string
     ? [...fileWrites].sort((a, b) => b.ms - a.ms).slice(0, 5).filter((f) => f.ms >= 5)
         .map((f) => `${f.file} (${fmtSize(f.bytes)}, ${fmt(f.ms).trim()})`).join(", ")
     : "";
+  const hotPxl = [...self.values()].filter((e) => !e.art && e.ms >= 100).map((e) => `${e.name} ${e.where}`);
+  const gpuTip = gpuProfileHint(total, hotPxl);
   return [
     `profile: ${fmt(total).trim()} in all${slow ? `; slowest assets: ${slow}` : ""}`,
     ...(slowFiles ? [`slowest files written: ${slowFiles}`] : []),
@@ -90,6 +92,7 @@ export function profileReport(profile: CpuProfile, art: string[], times: [string
     threadsSaid(),
     workersSaid(),
     ...(gpuSaid() ? [gpuSaid()] : []),
+    ...(gpuTip ? [gpuTip] : []),
     ...(off ? [off] : []),
     "time spent in each function itself, in the art files (what to make faster):",
     ...(artRows.length ? artRows : ["  (none worth naming)"]),

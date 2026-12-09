@@ -163,7 +163,14 @@ export const gpuStats = {
   sdfMs: 0,
   sdfCacheHits: 0,
   sdfFallbacks: 0,
+  sdfFallbackReasons: {} as Record<string, number>,
 };
+
+function recordSdfFallback(reason: string, count = 1): void {
+  gpuStats.sdfFallbacks += count;
+  const key = reason || "unsupported SDF";
+  gpuStats.sdfFallbackReasons[key] = (gpuStats.sdfFallbackReasons[key] ?? 0) + count;
+}
 
 const GPU_POST_MIN_PIXELS = 65_536; // >= 256x256
 const GPU_CACHE_TAG = "gpu:wgpu-v1";
@@ -177,10 +184,12 @@ interface CachedBytecode {
   keepBits: Uint32Array;
 }
 
-const bytecodeByKey = new Map<string, CachedBytecode | null>();
-let bytecodeByCompiled = new WeakMap<Compiled, CachedBytecode | null>();
+type CachedSdfEntry = { ok: true; data: CachedBytecode } | { ok: false; reason: string };
 
-function getSerializedSdf(field: Sdf, clock: Clock, C: Compiled): CachedBytecode | null {
+const bytecodeByKey = new Map<string, CachedSdfEntry>();
+let bytecodeByCompiled = new WeakMap<Compiled, CachedSdfEntry>();
+
+function getSerializedSdf(field: Sdf, clock: Clock, C: Compiled): CachedSdfEntry {
   if (C.pure) {
     const hit = bytecodeByKey.get(C.key);
     if (hit !== undefined) {
@@ -198,9 +207,9 @@ function getSerializedSdf(field: Sdf, clock: Clock, C: Compiled): CachedBytecode
   }
   const bb = new SdfBatchBuilder();
   const job = bb.addField(field, clock);
-  const entry: CachedBytecode | null = job
-    ? { opStart: job.opStart, opEnd: job.opEnd, ...bb.finish() }
-    : null;
+  const entry: CachedSdfEntry = job
+    ? { ok: true, data: { opStart: job.opStart, opEnd: job.opEnd, ...bb.finish() } }
+    : { ok: false, reason: bb.lastReason || "unsupported SDF" };
   if (C.pure) {
     if (bytecodeByKey.size >= BYTECODE_LRU_MAX) {
       const oldest = bytecodeByKey.keys().next().value;
@@ -276,10 +285,53 @@ export function probeGpuF64(): { supported: boolean; detail: string } | undefine
   }
 }
 
+export type GpuAdapterInfo = ReturnType<NativeAddon["listAdapters"]>[number];
+
+/** Recommend CPU vs `--gpu` from enumerated adapters (ignores software `Cpu` rasterizers). */
+export function recommendGpu(adapters: GpuAdapterInfo[]): {
+  mode: "gpu" | "cpu";
+  adapter?: GpuAdapterInfo;
+  discreteCount: number;
+  note: string;
+} {
+  const hw = adapters.filter((a) => a.deviceType !== "Cpu");
+  if (!hw.length) {
+    return {
+      mode: "cpu",
+      discreteCount: 0,
+      note: adapters.length
+        ? "CPU (no hardware GPU detected; only software/CPU rasterizers present)"
+        : "CPU (no compatible GPU adapters found)",
+    };
+  }
+  const score = (a: GpuAdapterInfo) =>
+    (a.deviceType === "DiscreteGpu" ? 100 : a.deviceType === "IntegratedGpu" ? 50 : 20) +
+    (a.backend === "Vulkan" ? 30 : a.backend === "Metal" ? 25 : a.backend === "Dx12" ? 20 : 5);
+  const best = hw.reduce((b, a) => (score(a) > score(b) ? a : b), hw[0]);
+  const discreteNames = new Set(hw.filter((a) => a.deviceType === "DiscreteGpu").map((a) => a.name));
+  const discreteCount = discreteNames.size;
+  if (best.deviceType === "DiscreteGpu") {
+    const multi = discreteCount > 1 ? `; ${discreteCount} discrete GPUs — pick one with --gpu-adapter <name>` : "";
+    return {
+      mode: "gpu",
+      adapter: best,
+      discreteCount,
+      note: `--gpu for heavy 3D/HD-2D/GIF scenes (${best.deviceType}: ${best.name} [${best.backend}]${multi}); stay on CPU for small 2D sprites`,
+    };
+  }
+  return {
+    mode: "gpu",
+    adapter: best,
+    discreteCount,
+    note: `--gpu optional (${best.deviceType}: ${best.name} [${best.backend}] — verify gain with --profile; stay on CPU for small 2D sprites)`,
+  };
+}
+
 /** Enumerate all visible GPU adapters without initializing a device (for `pxl --gpu-list`). */
 export function listGpuAdapters(): {
   path?: string;
-  adapters: ReturnType<NativeAddon["listAdapters"]>;
+  adapters: GpuAdapterInfo[];
+  missing?: boolean;
   error?: string;
 } {
   const path = addonPath();
@@ -287,7 +339,8 @@ export function listGpuAdapters(): {
     const pkg = platformGpuPackages()[0];
     return {
       adapters: [],
-      error: `GPU addon not found (install optional ${pkg} or run \`npm run build:gpu\` with a Rust toolchain)`,
+      missing: true,
+      error: `GPU addon not installed (optional ${pkg} or \`npm run build:gpu\` with a Rust toolchain)`,
     };
   }
   try {
@@ -730,11 +783,11 @@ function installHooks(native: NativeAddon): void {
   spread.gpu = (P, rays, req) => {
     const t0 = performance.now();
     const ser = getSerializedSdf(P.field, P.clock, P.C);
-    if (!ser) {
-      gpuStats.sdfFallbacks++;
+    if (!ser.ok) {
+      recordSdfFallback(ser.reason);
       return undefined;
     }
-    const { opStart, opEnd, ops, params, keepBits } = ser;
+    const { opStart, opEnd, ops, params, keepBits } = ser.data;
     const numRays = rays.length / 9;
     const raysF32 = new Float32Array(rays.length);
     raysF32.set(rays);
@@ -776,7 +829,7 @@ function installHooks(native: NativeAddon): void {
       gpuStats.sdfMs += ms;
       return { t, n, shadow, ao, ms };
     } catch {
-      gpuStats.sdfFallbacks++;
+      recordSdfFallback("GPU dispatch error");
       return undefined;
     }
   };
@@ -798,7 +851,7 @@ function installHooks(native: NativeAddon): void {
       if (!span) {
         const job = bb.addField(it.field, it.clock);
         if (!job) {
-          gpuStats.sdfFallbacks++;
+          recordSdfFallback(bb.lastReason || "unsupported SDF");
           continue;
         }
         span = { opStart: job.opStart, opEnd: job.opEnd };
@@ -882,7 +935,7 @@ function installHooks(native: NativeAddon): void {
       gpuStats.sdfRays += totalRays;
       gpuStats.sdfMs += ms;
     } catch {
-      gpuStats.sdfFallbacks += accepted.length;
+      recordSdfFallback("GPU dispatch error", accepted.length);
     }
     return out;
   };
@@ -983,6 +1036,7 @@ export function enableGpu(opts: {
       sdfMs: 0,
       sdfCacheHits: 0,
       sdfFallbacks: 0,
+      sdfFallbackReasons: {},
     });
     installHooks(addon);
     if (!exitHooked) {
@@ -1051,7 +1105,28 @@ export function gpuSaid(): string {
     const cacheNote = gpuStats.sdfCacheHits ? `, ${gpuStats.sdfCacheHits} cache hits` : "";
     parts.push(`sdf ${gpuStats.sdfCalls}${batchNote} / ${gpuStats.sdfRays.toLocaleString()} rays (${fmt(gpuStats.sdfMs)}${cacheNote})`);
   }
-  if (gpuStats.sdfFallbacks) parts.push(`${gpuStats.sdfFallbacks} sdf CPU fallback${gpuStats.sdfFallbacks === 1 ? "" : "s"}`);
+  if (gpuStats.sdfFallbacks) {
+    const reasons = Object.entries(gpuStats.sdfFallbackReasons)
+      .sort((a, b) => b[1] - a[1])
+      .map(([r, c]) => `${r} x${c}`)
+      .join(", ");
+    const hint = gpuStats.sdfFallbackReasons["custom sdf.field()"]
+      ? " — use analytical primitives or j.sweep() for GPU"
+      : "";
+    parts.push(`${gpuStats.sdfFallbacks} sdf CPU fallback${gpuStats.sdfFallbacks === 1 ? "" : "s"}${reasons ? ` (${reasons}${hint})` : ""}`);
+  }
   const work = parts.length ? parts.join(", ") : "no eligible GPU ops ran";
   return `gpu: ${gpuStats.adapter} (${gpuStats.backend}, init ${Math.round(gpuStats.initMs)} ms + compile ${Math.round(gpuStats.compileMs)} ms${gpuStats.cacheLoaded ? " cached" : " cold"}): ${work}`;
+}
+
+const GPU_HOT_RE = /\b(?:mesh|sunlight|post|surface|volume|light|glow|splats|gif|sdf)\.ts\b|\(compiled sdf\)/;
+
+/**
+ * Hardware-aware hint for `pxl build --profile` / `pxl check --profile` when GPU is OFF.
+ * Stays completely silent on machines without the optional GPU addon or on fast/2D builds.
+ */
+export function gpuProfileHint(totalMs: number, hotPxlRows: string[], addonPresent = !!addonPath()): string {
+  if (gpuStats.active || totalMs < 2000 || !addonPresent) return "";
+  if (!hotPxlRows.some((r) => GPU_HOT_RE.test(r))) return "";
+  return "tip: optional GPU addon is available on this machine — re-run with --gpu (or check adapters via `pxl --gpu-list`, rules in `pxl help gpu`)";
 }

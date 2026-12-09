@@ -112,6 +112,8 @@ export class SdfBatchBuilder {
   params: number[] = [];
   keepWords: number[] = [];
   keepBitLen = 0;
+  /** Short diagnostic reason set when the most recent `addField()` returned `null`. */
+  lastReason = "";
 
   private emitOp(op: number, aux: number, pidx: number): number {
     const pc = this.ops.length >> 1;
@@ -170,14 +172,19 @@ export class SdfBatchBuilder {
     let pDepth = 0;
     let dDepth = 0;
 
+    this.lastReason = "";
+    const fail = (reason: string): never => {
+      this.lastReason = reason;
+      throw UNSUPPORTED;
+    };
     const pushP = () => {
-      if (++pDepth > MAX_STACK) throw UNSUPPORTED;
+      if (++pDepth > MAX_STACK) fail(`stack depth > ${MAX_STACK}`);
     };
     const popP = () => {
       pDepth--;
     };
     const pushD = () => {
-      if (++dDepth > MAX_STACK) throw UNSUPPORTED;
+      if (++dDepth > MAX_STACK) fail(`stack depth > ${MAX_STACK}`);
     };
     const popD = () => {
       dDepth--;
@@ -435,7 +442,7 @@ export class SdfBatchBuilder {
           return { lo, hi, lip: n.lip, empty: isEmpty(lo, hi) };
         }
         default:
-          throw UNSUPPORTED;
+          return fail(`unsupported op '${String(n.op)}'`);
       }
     };
 
@@ -593,7 +600,7 @@ export class SdfBatchBuilder {
             sweeps++;
             pushD();
             const [bx, by, z0, z1, fx, fy, rx, ry, shell] = sw.sweep;
-            if (!(z1 > z0)) throw UNSUPPORTED;
+            if (!(z1 > z0)) fail("degenerate j.sweep");
             const [radiusFn, keepFn, shiftFn] = sw.fns!;
             const hasShift = shiftFn ? 1 : 0;
             const hasKeep = keepFn ? 1 : 0;
@@ -628,7 +635,7 @@ export class SdfBatchBuilder {
             sampleMs += performance.now() - t0;
             return;
           }
-          if (!allowGrid3d) throw UNSUPPORTED;
+          if (!allowGrid3d) fail("custom sdf.field()");
           grids3d++;
           pushD();
           const lo = n.lo as V3;
@@ -961,7 +968,7 @@ export class SdfBatchBuilder {
           emitNode(n.of);
           return;
         default:
-          throw UNSUPPORTED;
+          return fail(`unsupported op '${String(n.op)}'`);
       }
     };
 
@@ -973,7 +980,10 @@ export class SdfBatchBuilder {
         emitNode(f);
       }
       const opEnd = this.ops.length >> 1;
-      if (opEnd >= 0xffffff) return rollback();
+      if (opEnd >= 0xffffff) {
+        this.lastReason = "bytecode size limit";
+        return rollback();
+      }
       return {
         opStart,
         opEnd,

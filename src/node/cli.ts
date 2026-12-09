@@ -37,7 +37,7 @@ import { listProject, listText } from "./list.ts";
 import { readMedia } from "./media.ts";
 import { study } from "../core/study.ts";
 import { profileReport, profiled } from "./profile.ts";
-import { enableGpu, enableGpuFromEnv, gpuStats, isGpuActive, listGpuAdapters } from "./gpu.ts";
+import { enableGpu, enableGpuFromEnv, gpuStats, isGpuActive, listGpuAdapters, recommendGpu } from "./gpu.ts";
 
 const USAGE = `pxl — pixel-art DSL
 
@@ -102,7 +102,7 @@ const USAGE = `pxl — pixel-art DSL
       every word. An included file is named by its path from the file's folder (../nature/kit.px.js),
       as in errors. A file that doesn't run on its own (one meant to be included) is mapped from its
       text. Read those lines, not the file.
-  pxl describe <art.px.js> <name> [--cell N] [--at x,y,w,h] [--frame N] [--diff] [--brief] [--out DIR | --no-out]   (or: pxl describe <image.png> [...])
+  pxl describe <art.px.js> <name> [--cell N] [--at x,y,w,h] [--frame N] [--diff] [--brief] [--gpu] [--gpu-adapter NAME] [--out DIR | --no-out]   (or: pxl describe <image.png> [...])
       A whole scene as text to read at once: what was painted (steps grouped by source line), what
       was placed where, cell maps (object on top, color before lighting, brightness after it), how
       each placement stands out from its surroundings; --at adds that region's exact pixels; --frame
@@ -167,7 +167,7 @@ const USAGE = `pxl — pixel-art DSL
       what is placed by a relation to it moves too), searched without a model and written into the file
       where the number is (a computed one is said and left); it says each change, and the rules
       that held still hold (a scene's checked rebuilt before anything is written).
-  pxl shot <art.px.js> <name | a+b | sheet | group | glob> [<name> | <other.px.js>:<name> | <image or clip> ...] [--frames a,b,c | a-b | all] [--at x,y,w,h ...] [--cols N] [--scale N] [--bg #hex] [--labels] [--vs <git rev | file | dir>] [--diff] [--grey] [--depth] [--bands H] [--ref] [--boxes] [--sockets] [--gif [--every N] [--hold]] [--world [--every N]] [--quiet | -q] [--out DIR | FILE.png | FILE.gif]
+  pxl shot <art.px.js> <name | a+b | sheet | group | glob> [<name> | <other.px.js>:<name> | <image or clip> ...] [--frames a,b,c | a-b | all] [--at x,y,w,h ...] [--cols N] [--scale N] [--bg #hex] [--labels] [--vs <git rev | file | dir>] [--diff] [--grey] [--depth] [--bands H] [--ref] [--boxes] [--sockets] [--gif [--every N] [--hold]] [--world [--every N]] [--gpu] [--gpu-adapter NAME] [--quiet | -q] [--out DIR | FILE.png | FILE.gif]
   pxl shot <image or clip> [<image or clip> ...] [--frames a,b,c | a-b | all] [--at x,y,w,h ...] [--cols N] [--scale N] [--bg #hex] [--labels] [--grey] [--bands H] [--gif [--hold]] [--quiet | -q] [--out DIR | FILE.png | FILE.gif]
   pxl shot <model.glb | model.obj | model.stl | file.blend> [--pitch N] [--yaw N] [--dirs 1|4|5|8] [--size N] [--up z|y] [--bg #hex] [--scale N] [--grey] [--quiet | -q] [--out DIR | FILE.png]
       A picture to look at: those frames of the asset (numbered as for --frame; default 0; an anim's
@@ -275,8 +275,8 @@ SunMap and baked procedural M.texture), Img.scale(), lighting(), glow(), splats(
 quantization/indexing/LZW, and surface() SDFs (with multi-pose batching and warm persistence across
 pxl serve --gpu reloads) when the native addon or @pxl/gpu-<platform>-<arch> package is available
 (npm run build:gpu); --gpu-adapter <name> (or PXL_GPU=<name>) picks a specific GPU adapter;
---gpu-list prints detected adapters and exits. What is kept and when not, where, and how those
-numbers are found: pxl help "kept builds".`;
+--gpu-list prints detected adapters and a CPU vs --gpu recommendation and exits. What is kept and
+when not, where, and how those numbers are found: pxl help "kept builds" (GPU rules: pxl help gpu).`;
 
 interface Args {
   cmd?: string;
@@ -502,6 +502,11 @@ export async function main(argv: string[]): Promise<number> {
   try { a = parse(argv); } catch (e) { console.error(wrap(e).message); return 2; }
   if (a.cmd === "gpu-list") {
     const info = listGpuAdapters();
+    if (info.missing) {
+      console.log(`addon: not installed (${info.error})`);
+      console.log("recommended: CPU (use pure() for 3D disk cache + threads, --only / --no-preview / --every while iterating; pxl help gpu)");
+      return 0;
+    }
     if (info.error) {
       console.error(`pxl --gpu-list: ${info.error}`);
       return 1;
@@ -509,15 +514,17 @@ export async function main(argv: string[]): Promise<number> {
     console.log(`addon: ${info.path}`);
     if (!info.adapters.length) {
       console.log("no compatible GPU adapters found");
-      return 0;
+    } else {
+      for (const ad of info.adapters) {
+        const feats = [
+          ad.hasPipelineCache ? "PIPELINE_CACHE" : null,
+          ad.hasF64 ? "SHADER_F64" : null,
+        ].filter(Boolean).join(", ") || "none";
+        console.log(`  [${ad.backend}] ${ad.name} (${ad.deviceType}, features: ${feats})`);
+      }
     }
-    for (const ad of info.adapters) {
-      const feats = [
-        ad.hasPipelineCache ? "PIPELINE_CACHE" : null,
-        ad.hasF64 ? "SHADER_F64" : null,
-      ].filter(Boolean).join(", ") || "none";
-      console.log(`  [${ad.backend}] ${ad.name} (${ad.deviceType}, features: ${feats})`);
-    }
+    const rec = recommendGpu(info.adapters);
+    console.log(`recommended: ${rec.note}`);
     return 0;
   }
   if (a.cmd === "help") {

@@ -89,9 +89,11 @@ pub fn init_gpu(
     return Err("No compatible GPU adapters found".to_string());
   }
 
-  // Prefer Vulkan discrete GPUs (supports VkPipelineCache), matching optional substring filter
+  // Prefer Vulkan discrete GPUs (supports VkPipelineCache), matching optional substring filter.
+  // Without an explicit --gpu-adapter filter, never auto-select software-only (DeviceType::Cpu)
+  // rasterizers like Microsoft Basic Render Driver or llvmpipe, which are slower than native CPU.
   let filter_low = adapter_filter.map(|s| s.to_lowercase());
-  let adapter = adapters
+  let mut matched = adapters
     .into_iter()
     .filter(|a| {
       if let Some(ref f) = filter_low {
@@ -100,6 +102,23 @@ pub fn init_gpu(
         true
       }
     })
+    .collect::<Vec<_>>();
+  if filter_low.is_none() {
+    let hw: Vec<_> = matched
+      .iter()
+      .filter(|a| a.get_info().device_type != wgpu::DeviceType::Cpu)
+      .cloned()
+      .collect();
+    if hw.is_empty() {
+      return Err(
+        "No hardware GPU adapter found (only software/CPU adapters present; pass --gpu-adapter <name> to force)"
+          .to_string(),
+      );
+    }
+    matched = hw;
+  }
+  let adapter = matched
+    .into_iter()
     .max_by_key(|a| {
       let info = a.get_info();
       let type_score = match info.device_type {

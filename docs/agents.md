@@ -306,6 +306,14 @@ What keeps a session cheap (the skill already asks the agent for the first three
   carrying a long history.
 - **The right effort.** Thinking is the biggest share, and effort sets it: medium for drafts and
   small fixes, xhigh for a scene you'll show.
+- **CPU vs optional GPU (`--gpu`).** Not every machine has a hardware GPU or the optional native
+  addon — pxl is CPU-first and the same `.px.js` runs everywhere. For small 2D sprites, stay on CPU
+  (disk cache + CPU beats the ~0.4 s GPU init). For heavy HD-2D dioramas, 3D volumes, multi-pose
+  `rig3d`/`world3d`, or long HD GIFs on a GPU workstation, have the agent probe `pxl --gpu-list` once
+  (or pass `PXL_GPU=1` / `PXL_GPU_ADAPTER=<name>` in the session environment) and keep `--gpu`
+  consistent across `shot`, `check`, `describe`, `build`, and `serve --gpu` so it reuses the isolated
+  GPU disk cache (`pxl help gpu`). On a CPU-only laptop, stay fast with `pure()`, `--only`,
+  `--no-preview`, and `--every`.
 
 ## A big scene: one agent, a fresh one, or a pipeline
 
@@ -419,6 +427,7 @@ node --test test/docs.test.ts                            # one file: the command
 npm run test:quick                                       # every test but the two slowest, 9 to 16 s (longer after a change to pxl's sources)
 PXL_EXAMPLES=hd2d node --test test/examples.test.ts      # the examples check, on one folder (or hd2d/harbor, or a,b)
 npm run check                                            # types and every test, before the commit: under a minute after an art or docs edit, several minutes after an engine change
+PXL_TEST_GPU=1 node --test test/gpu.test.ts              # optional hardware GPU parity suite (requires `npm run build:gpu` and a hardware GPU)
 ```
 
 The two slowest tests are the check of every example and `lib/` file (minutes on a 4-core laptop

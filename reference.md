@@ -1234,26 +1234,57 @@ machine's number (measured again when Node or the processor change, or after 30 
 commands. A file not seen for 30 days leaves it, and the oldest beyond 200 files; nothing leaves the machine, and
 deleting `pxl-threads.json` starts over.
 
-**Optional GPU acceleration (`--gpu`).** Opt-in Rust `wgpu` native addon (`native/pxl-gpu/`, built locally with
-`npm run build:gpu` or auto-discovered from optional `@pxl/gpu-<platform>-<arch>` prebuild packages built via
-`npm run pack:gpu`; zero native dependency required by default). Passing `--gpu` (or `--gpu-adapter <name>`, or
-setting `PXL_GPU=1` / `PXL_GPU=<adapter>`) accelerates HD-2D `mesh()` (including GPU `SunMap` shadow rasterization,
-baked procedural `M.texture` callbacks, and direct VRAM-resident chaining into `post()`), `post()` (images ≥ 256×256),
-`Img.scale()` (≥ 262k output px), `lighting()` (per-pixel sampling and normal-map `relief`), `glow()` (circular gather
-and screen blend), `splats()` (16×16 tile-binned 3DGS ellipses), `volume()` (3D density grid, self-shadow and ray
-integration), byte-identical GIF encoding (GPU k-means & nearest-palette indexing + Rust scan/deltas/LZW), and
-`surface()` SDF traces (analytical primitives + `rig3d` `j.sweep()` via 2D LUTs, GPU self-shadow `blocks()`, 3-tap
-`ao()`, ground cast shadows, static bytecode LRU caching, and multi-pose/multi-frame/multi-part batching across `rig3d`
-and `world3d`). Passing `--gpu-list` prints all detected GPU adapters and exits. Compiled Vulkan pipelines are cached on
-disk beside `pxl-threads.json` (~20 ms warm compile), and `pxl serve --gpu` keeps the GPU context warm across live
-reloads. Unsupported callbacks (custom non-sweep `sdf.field()`), tiny surfaces, or machines without the addon fall back
-cleanly to CPU. GPU builds and traces are stored under isolated cache keys (`gpu:wgpu-v1`) so they never mix with CPU
-caches, and `--gpu` runs on the main thread (skipping CPU build workers unless `PXL_WORKERS=N` is set).
-
 **What `build --profile` says** of them: how many threads marched and why; how many workers and why, and what the
 file's log holds (how many commands, on how many workers, what each read); the traced fields not kept, a function in
-them not `pure()`; the build and the top-level names that stopped the keeping. The `build` paragraphs above say what
-else it prints.
+them not `pure()`; the build and the top-level names that stopped the keeping; GPU summary and any CPU fallback
+reasons when `--gpu` is active (or a one-line tip if the optional GPU addon is installed on the machine and a slow
+build spent time in GPU-eligible passes). The `build` paragraphs above say what else it prints. For optional GPU
+acceleration (`--gpu`, `--gpu-list`, CPU vs GPU decision rules), see `pxl help gpu`.
+
+### GPU acceleration
+
+Not every machine has a hardware GPU or the optional native addon installed — `pxl` is CPU-first and every `.px.js`
+file runs identically without GPU. Use this decision loop before enabling `--gpu`:
+
+1. **Probe once on heavy tasks (`pxl --gpu-list`).** Runs in ~30 ms with no build, lists detected adapters, and prints
+   a `recommended:` verdict (exits `0` even when the addon is not installed). Never attempt to install Rust or compile
+   `npm run build:gpu` mid-task on a CPU-only machine. Auto-selection ignores software/CPU rasterizers (e.g. Microsoft
+   Basic Render Driver, `llvmpipe`), and `--gpu` falls back cleanly to CPU if the addon or hardware is missing.
+2. **Stay on CPU** (even with a discrete GPU) for small 2D sprites, tiles, icons, scenes `< 320×180`, `ascii`,
+   `inspect`, `edit`, or 1–2 small frames — process GPU init costs ~0.4 s, whereas CPU + disk cache finishes in
+   ~50–200 ms. On CPU-only machines, stay fast with `pure({ ... }, fn)` (disk cache + `PXL_THREADS`/`PXL_WORKERS`),
+   `--only`, `--no-preview`, `--frames`, `--every N`, `inspect`/`edit`, and `--profile`.
+3. **Use `--gpu` (or `PXL_GPU=1`)** on `shot`, `build`, `check`, `describe`, and `serve` when a hardware GPU is present
+   and the work is heavy: HD-2D dioramas (`mesh()` + `post()`, `≥ 320×180`), `volume()`, large `lighting()` / `glow()`
+   / `splats()`, multi-pose/multi-frame `rig3d` & `world3d`, or long/HD GIFs (`≥ 262k` total px). Use `pxl serve --gpu`
+   for live iteration (keeps the GPU context warm across reloads, avoiding per-process init). On multi-GPU hosts, pin a
+   discrete GPU with `--gpu-adapter <substring>` (or `PXL_GPU=<substring>` / `PXL_GPU_ADAPTER`) and respect any host
+   GPU queue/coordinator.
+
+**What `--gpu` accelerates:** HD-2D `mesh()` (`≥ 48k` px: 16×16 tile-binned rasterizer, shading, GPU `SunMap` shadow
+rasterization with lazy CPU hydration, auto-baked procedural `M.texture(bx, by)` callbacks, and direct VRAM-resident
+chaining into `post()`), `post()` (`≥ 256×256`), `Img.scale()` (`≥ 262k` output px), `lighting()` (per-pixel sampling
+and normal-map `relief`), `glow()` (circular gather and screen blend), `splats()` (16×16 tile-binned 3DGS ellipses,
+up to 16 materials), `volume()` (3D density grid, self-shadow, ray integration), byte-identical GIF encoding (GPU
+k-means & nearest-palette indexing + Rust scan/deltas/LZW, `≥ 262k` total whole-frame px), and `surface()` SDF traces
+(analytical primitives + `rig3d` `j.sweep()` via 2D LUTs, GPU self-shadow `blocks()`, 3-tap `ao()`, ground cast
+shadows, 64-entry bytecode LRU, and multi-pose/multi-frame/multi-part batching across `rig3d` and `world3d`).
+
+**Portable habits that keep `.px.js` fast on both CPU and GPU:**
+
+- Wrap 3D callbacks in `pure({ ... }, fn)` (enables disk cache + CPU threads on CPU, and static bytecode LRU on GPU).
+- Prefer analytical SDF primitives and `j.sweep()` over custom `sdf.field()` callbacks for large solids (custom
+  `sdf.field()` falls back to CPU; `--profile --gpu` prints the exact fallback reason).
+- Chain `mesh()` directly into `post()` without mutating pixels between them (`setPx`/`blit` invalidates VRAM
+  residency and forces a CPU→GPU upload). Procedural `M.texture(bx, by)` callbacks are auto-baked on GPU and stay fast.
+- **Keep cache mode consistent in a session:** GPU builds and traces use isolated cache keys (`gpu:wgpu-v1`) so they
+  never mix with CPU golden caches. Mixing CPU `shot` and `--gpu` `check` misses the disk cache; pick one mode per
+  heavy session.
+
+**Runtime & optional installation:** `--gpu` runs on the main thread (skipping CPU build workers unless `PXL_WORKERS=N`
+is set). Compiled Vulkan pipelines are cached on disk beside `pxl-threads.json` (~20 ms warm compile). The addon is
+strictly opt-in (`native/pxl-gpu/`, zero native dependency by default): install an optional `@pxl/gpu-<platform>-<arch>`
+prebuild package (`npm run pack:gpu`) or build locally once with `npm run build:gpu` (requires a Rust toolchain).
 
 ### Output for engines
 

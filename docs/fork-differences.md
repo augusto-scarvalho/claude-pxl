@@ -288,6 +288,17 @@ references until it read right.
 - Timed builds are cached within a budget of bytes, so a long loop no longer fills memory.
 - `build --profile` names where the time went; `build --every N` keeps long previews small; the onion
   sheet no longer costs frames squared.
+- **Optional Rust `wgpu` GPU acceleration (`--gpu`):** strictly opt-in native addon (`native/pxl-gpu/`,
+  built with `npm run build:gpu` or distributed as `@pxl/gpu-<platform>-<arch>` prebuilds via
+  `npm run pack:gpu`; zero native dependency by default, clean CPU fallback on machines without a GPU
+  or with software-only adapters). Accelerates HD-2D `mesh()` (tile-binned raster, GPU `SunMap` with
+  lazy CPU hydration, auto-baked procedural `M.texture`, direct VRAM-resident chaining into `post()`),
+  `post()`, `Img.scale()`, `lighting()` (including normal-map `relief`), `glow()`, `splats()`,
+  `volume()`, byte-identical GPU+Rust GIF encoding, and `surface()` SDFs (`rig3d` `j.sweep()` LUTs,
+  self-shadows, AO, ground cast shadows, bytecode LRU, and multi-pose/multi-frame batching), with
+  disk-cached Vulkan pipelines, `pxl serve --gpu` warm persistence, isolated `gpu:wgpu-v1` caches,
+  `pxl --gpu-list` hardware detection, and hardware-aware `--profile` hints (`pxl help gpu`;
+  measurements in [perf-notes.md](perf-notes.md)).
 - Tests went from 59 to 327. One keeps the editor types in step with what the runtime accepts, and
   another keeps the guides in step with the CLI: every command, flag, section and link they cite exists.
 - An art file whose own top-level name hides one of pxl's ops (a helper `post` hiding `post()`) is

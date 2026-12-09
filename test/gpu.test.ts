@@ -15,7 +15,7 @@ import { Sdf, STILL, sdf } from "../src/core/sdf.ts";
 import { Splats, drawSplats, gpuSplats, makeSplats } from "../src/core/splats.ts";
 import { loadProject, loadSource } from "../src/node/load.ts";
 import { encodeGif } from "../src/node/gif.ts";
-import { disableGpu, enableGpu, gpuStats, listGpuAdapters, platformGpuPackages, probeGpuF64, resolveAddonPath } from "../src/node/gpu.ts";
+import { disableGpu, enableGpu, gpuProfileHint, gpuStats, listGpuAdapters, platformGpuPackages, probeGpuF64, recommendGpu, resolveAddonPath } from "../src/node/gpu.ts";
 import { SdfBatchBuilder } from "../src/node/sdf-gpu.ts";
 import { serve } from "../src/node/server.ts";
 import { gpuTag, traceKey } from "../src/node/store.ts";
@@ -225,6 +225,56 @@ describe("GPU opt-in lifecycle, fallback, and cache isolation (CPU-only)", () =>
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("recommends CPU vs --gpu accurately across heterogeneous machines and emits hardware-aware profile hints", () => {
+    // 1. Software-only / empty adapters -> CPU
+    const swOnly = recommendGpu([
+      { name: "Microsoft Basic Render Driver", backend: "Dx12", deviceType: "Cpu", vendor: 0, device: 0, hasPipelineCache: false, hasF64: false },
+    ]);
+    assert.equal(swOnly.mode, "cpu");
+    assert.match(swOnly.note, /software\/CPU/i);
+    assert.equal(recommendGpu([]).mode, "cpu");
+
+    // 2. Integrated GPU -> optional GPU with --profile caveat
+    const igpu = recommendGpu([
+      { name: "Intel UHD 770", backend: "Vulkan", deviceType: "IntegratedGpu", vendor: 0, device: 0, hasPipelineCache: true, hasF64: false },
+      { name: "llvmpipe", backend: "Vulkan", deviceType: "Cpu", vendor: 0, device: 0, hasPipelineCache: false, hasF64: false },
+    ]);
+    assert.equal(igpu.mode, "gpu");
+    assert.equal(igpu.adapter?.name, "Intel UHD 770");
+    assert.match(igpu.note, /verify gain with --profile/);
+
+    // 3. Multiple discrete GPUs -> prefers Vulkan DiscreteGpu and mentions --gpu-adapter
+    const multi = recommendGpu([
+      { name: "RTX 3090", backend: "Dx12", deviceType: "DiscreteGpu", vendor: 0, device: 0, hasPipelineCache: false, hasF64: false },
+      { name: "RTX 5070 Ti", backend: "Vulkan", deviceType: "DiscreteGpu", vendor: 0, device: 0, hasPipelineCache: true, hasF64: true },
+      { name: "RTX 3090", backend: "Vulkan", deviceType: "DiscreteGpu", vendor: 0, device: 0, hasPipelineCache: true, hasF64: true },
+    ]);
+    assert.equal(multi.mode, "gpu");
+    assert.equal(multi.discreteCount, 2);
+    assert.match(multi.note, /--gpu-adapter/);
+
+    // 4. Hardware-aware profile hint: completely silent when addon absent, fast, or 2D-only
+    assert.equal(gpuProfileHint(5000, ["drawMesh src/core/mesh.ts:10"], false), "");
+    assert.equal(gpuProfileHint(800, ["drawMesh src/core/mesh.ts:10"], true), "");
+    assert.equal(gpuProfileHint(5000, ["fill src/core/canvas.ts:10"], true), "");
+    assert.match(gpuProfileHint(5000, ["drawMesh src/core/mesh.ts:10"], true), /--gpu-list/);
+
+    // 5. SdfBatchBuilder records actionable fallback reason
+    const bb = new SdfBatchBuilder();
+    const custom = sdf.field((x, y, z) => Math.hypot(x, y, z) - 1, [-1, -1, -1], [1, 1, 1]);
+    assert.equal(bb.addField(custom, STILL), null);
+    assert.equal(bb.lastReason, "custom sdf.field()");
+
+    // 6. CLI `pxl --gpu-list` exits 0 with CPU recommendation when addon is not installed
+    const res = spawnSync(process.execPath, ["bin/pxl.js", "--gpu-list"], {
+      encoding: "utf8",
+      env: { ...process.env, PXL_GPU_ADDON: "" },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /addon: not installed/);
+    assert.match(res.stdout, /recommended: CPU/);
   });
 });
 

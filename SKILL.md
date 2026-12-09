@@ -11,53 +11,49 @@ every command and flag.
 
 ## Workflow
 
-1. Reuse before drawing: browse `PXL lib` or the closest example ([below](#examples)). Map any file
-   with `PXL list <file> --own --find <words>` and read only the line ranges needed — never dump whole
-   multi-thousand-line files. Given a reference: `PXL shot` or `PXL study` handles images, GIFs, video
-   (JPEG/WebP/video need ffmpeg), PNG frame folders (`--px 1`), and 3D models (`.stl`/`.glb`/`.obj`/`.blend`,
-   `--up z|y`, `--yaw N`, `--bg #hex`; `PXL help "characters 2"`). `PXL blender` converts `.blend` ↔ `.glb` headlessly.
-2. Look in one call: `PXL shot art.px.js <name>` renders to `out/_shot/<name>.png` (or straight to
-   `--out FILE.png` / `FILE.gif`), reports changes since the last shot, and prints `check` warnings.
-   Pack multiple views into **one** contact sheet and one process instead of separate calls: `a+b+c`
-   joins labelled cells on one row (spaces start new rows), `--cols N` wraps entries/globs/GIFs into
-   N columns, `--labels` adds left row labels on `--frames all` PNGs and uniform labelled cells on
-   `--gif` grids, `--bg #hex` overrides the matte background (also on `build --share N --bg #hex`),
-   and `--quiet` (`-q`) drops non-warning chatter. Also: `--frames 0,12,30`, `--at x,y,w,h`,
-   `--gif` (`--hold` rests shorter clips), `--depth`, `--bands H`, `--grey`, `--ref`, `--boxes`,
-   `--sockets`. Exact pixels: `PXL ascii art.px.js <name...>`
-   (`--trim`, `--anchor`, `--parts`, `--at x,y,w,h`). Scenes: `PXL describe art.px.js <scene>`
-   (`--brief` when busy) prints positions, gaps, cover, contrast and motion as text — answer layout
-   questions from it, not by eyeballing.
-3. Fix everything one look showed in one turn (every turn re-reads the whole conversation). Edit in
-   place instead of rewriting files whole. `describe --diff` lists what moved/redrew;
-   `shot --vs <HEAD|file|dir> --diff` (and `--gif --vs`) stacks before/after diffs; `log(...)` prints
-   DSL debug values during `build`/`shot`; `PXL steps art.px.js <name> --at x,y` names the line and
-   3D part that painted a pixel (following `base` chains).
-4. Small scene edits ("move the stall left", "add a lantern", recolor, flip, turn):
-   `PXL inspect art.px.js <scene> --find stall` (`--id <id>` for one), preview with
-   `PXL edit art.px.js <scene> '{ "op": "move", "target": "<id>", "by": [-3, 0] }' --dry`, then apply
-   without `--dry` (refuses computed values for manual edits — `PXL help "inspect and edit"`).
-5. `PXL build art.px.js` writes the file's own PNGs, sheets and GIFs to `out/` (an include's via
-   `--only a,b` or `--all`) and previews to `out/_preview/`. While iterating, use `--only`,
-   `--no-preview`, and `--quiet`. Use `--profile` when slow (shows slowest files, SDF time and
-   non-`pure()` fields: `PXL help pure`), and `--gpu` (opt-in Rust `wgpu`, `npm run build:gpu`)
-   for GPU-accelerated `mesh`/`post`, `surface`, `volume`, `lighting`, `glow`, `splats`, and `serve --gpu`.
+1. Reuse first: browse `PXL lib` or the closest example ([below](#examples)). Map large files with
+   `PXL list <file> --own --find <words>` and read only needed line ranges. Reference inputs: `PXL shot`
+   or `PXL study` reads images, GIFs, video (JPEG/WebP/video need ffmpeg), PNG frame folders (`--px 1`),
+   and 3D models (`.stl`/`.glb`/`.obj`/`.blend`, `--up z|y`, `--yaw N`, `--bg #hex`;
+   `PXL help "characters 2"`). `PXL blender` converts `.blend` ↔ `.glb` headlessly.
+2. Look in one call: `PXL shot art.px.js <name>` renders to `out/_shot/<name>.png` (or `--out FILE.png`/`.gif`),
+   reports changes since the last shot, and prints `check` warnings. Pack multiple views into **one**
+   contact sheet/process: `a+b+c` joins labelled cells on one row (spaces = new rows), `--cols N`
+   wraps entries/globs/GIFs, `--labels` adds row labels (`--frames all`) or cell labels (`--gif`),
+   `--bg #hex` overrides matte background (also `build --share N --bg #hex`), `--quiet` (`-q`) drops
+   chatter. Also: `--frames 0,12,30`, `--at x,y,w,h`, `--gif` (`--hold` rests shorter clips),
+   `--depth`, `--bands H`, `--grey`, `--ref`, `--boxes`, `--sockets`, `--gpu`. Exact pixels:
+   `PXL ascii art.px.js <name...>` (`--trim`, `--anchor`, `--parts`, `--at x,y,w,h`). Scenes:
+   `PXL describe art.px.js <scene>` (`--brief` when busy) prints positions, gaps, cover, contrast
+   and motion as text — answer layout questions from it, not by eyeballing.
+3. Batch all fixes from one look in one turn (every turn re-reads the conversation). Edit in place;
+   never rewrite whole files. `describe --diff` lists changes; `shot --vs <HEAD|file|dir> --diff` (and
+   `--gif --vs`) stacks diffs; `log(...)` prints debug values; `PXL steps art.px.js <name> --at x,y`
+   names the line and 3D part that painted a pixel (following `base` chains).
+4. Small scene edits (move, add, recolor, flip, turn): `PXL inspect art.px.js <scene> --find stall`
+   (`--id <id>`), preview with `PXL edit art.px.js <scene> '{ "op": "move", "target": "<id>", "by": [-3, 0] }' --dry`,
+   then apply without `--dry` (`PXL help "inspect and edit"`).
+5. `PXL build art.px.js` writes PNGs, sheets and GIFs to `out/` (includes via `--only a,b` or `--all`)
+   and previews to `out/_preview/`. Iterate with `--only`, `--no-preview`, `--quiet`; use `--profile`
+   when slow (`PXL help pure`). Not every PC has a GPU: stay on CPU for small 2D sprites; before heavy
+   3D/HD-2D/GIF work, probe `PXL --gpu-list` once — if a hardware GPU is available, use `--gpu` (or
+   `PXL_GPU=1`) consistently across `shot`/`build`/`check`/`serve`; on CPU-only hosts, stay on CPU with
+   `pure()` and `--every` (`PXL help gpu`).
 6. Iterate with `PXL check art.px.js <name>`; before handing over, run `PXL check art.px.js` across
-   every scene, rig and frame (`check: { every: N }` on long stories) plus `expect`/`expect3d` rules
-   (`--fix`). Fix warnings or justify them; check LOOK lines (L-corners, jaggies, close tones,
-   `--edges`) and verify `"not run: lit side"` didn't skip lighting (add `world.light` or `lighting()`).
-   Replacing approved art: show `name` vs `name_old` or run `PXL compare` (`--anchor` aligns pivots,
-   `--pixels` shows color diffs). More: `PXL help "scenes 14"`.
-7. Live preview if requested: start `PXL serve art.px.js` in the background, share the URL, and stop
-   it when done. Never open a headless browser; run one heavy job at a time.
+   every scene, rig and frame (`check: { every: N }` on long stories) + `expect`/`expect3d` (`--fix`).
+   Fix or justify warnings; inspect LOOK lines (`--edges`) and verify `"not run: lit side"` didn't skip
+   lighting (add `world.light` or `lighting()`). Replacing approved art: show `name` vs `name_old` or
+   `PXL compare` (`--anchor`, `--pixels`). More: `PXL help "scenes 14"`.
+7. Live preview: run `PXL serve art.px.js` (add `--gpu` on heavy GPU scenes) in the background, share
+   the URL, and stop it when done. Never open a headless browser; run one heavy job at a time.
 
 ## A big scene: ask how to make it
 
-For a big, busy scene (320×180+, many props, animated), ask the user first with the numbers and
-current session length: **one agent** (default, cheapest, most coherent; in a long conversation, a
-fresh agent with a brief) or **a pipeline** (a fork per part from a new session: denser, less coherent,
-~5× tokens, ~2× time): [docs/agents.md](docs/agents.md#a-big-scene-one-agent-a-fresh-one-or-a-pipeline).
-Show stages for approval: camera + ground blocks, props, then people; a new move as flat blocks first
+For a big scene (320×180+, many props, animated), ask the user first with session length: **one agent**
+(default, cheapest, most coherent; or a fresh agent with a brief) vs **a pipeline** (forks per part from
+a new session: denser, less coherent, ~5× tokens, ~2× time):
+[docs/agents.md](docs/agents.md#a-big-scene-one-agent-a-fresh-one-or-a-pipeline).
+Approve stages: camera + ground blocks, props, then people; new moves as flat blocks first
 (`bk_<move>_<dir>` in `lib/characters/traveler.px.js`).
 
 ## Looking things up
@@ -80,6 +76,7 @@ later turn). `PXL help` is the index; `PXL help <name>` prints an op's reference
 | non-quarter turns; 8/16 directions | `PXL help "rotation short version"`, then "rotation angles" |
 | 3D things: turns, sways, multiple cameras | `PXL help "scenes 17"`; prop to sprites: `turnaround` |
 | shader-like effects, particles, smoke, spells | `PXL help effect`, `emitter`, `smoke`, `spell`; hits/explosions `PXL help "effect cards"`; custom element `"designing an element"` |
+| heavy 3D/HD-2D renders, long GIFs, CPU vs GPU | `PXL help gpu` (probe `PXL --gpu-list` once; when `--gpu` helps vs CPU-only hosts, portable `pure()` rules) |
 
 ## Template
 
