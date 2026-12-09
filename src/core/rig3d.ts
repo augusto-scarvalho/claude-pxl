@@ -14,6 +14,8 @@ import { figure } from "./rig.ts";
 /** A sweep's numbers: its base [x, y], z0, z1, the ways the body faces [x, y] and its right [x, y], its shell. */
 export type Sweep = [number, number, number, number, number, number, number, number, number];
 type Fn = (...a: number[]) => unknown;
+/** Every sweep's parameters and callbacks (for GPU 2D LUT sampling, even when not wrapped in pure()). */
+export const SWEEPS = new WeakMap<object, { sweep: Sweep; fns: [Fn, Fn | undefined, Fn | undefined] }>();
 /**
  * A sweep's distance: across to the swept rim (a cloth: its two faces), and up to its ends; where it is cut away, at
  * least a step (ponytail: a bound only while the radius changes slowly: lip 1.5). Made here and, for a sweep of pure
@@ -275,6 +277,7 @@ export function jointsOf(B: Body, p: Pose, heading: number): Joints {
         for (let k = 0; k < 24; k++) { const r2 = radius(h, SWEEP_A[k]); if (r2 > R) R = r2; }
       }
       const pad = R * 1.25 + shell + 0.5, nums: Sweep = [bx, by, z0, z1, fx, fy, rx, ry, shell], d = sweepDist(nums, radius, keep, shift);
+      SWEEPS.set(d, { sweep: nums, fns: [radius, keep, shift] });
       // (its radius, keep and shift pure, pure(): d reads nothing but them and these numbers, which name it, and its `at`
       // is pure too, the same steps, for a pure function to read; made again of them in another thread, HOW)
       const fns = [radius, keep, shift].map((g) => (g === undefined ? "-" : PURE.get(g))), key = fns.every((k) => k) ? `sweep(${exact(nums)};${fns.join(";")})` : undefined;

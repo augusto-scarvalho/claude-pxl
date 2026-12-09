@@ -16,6 +16,7 @@ import { pureSaid } from "./pure.ts";
 import { DISK_MS, paintSaid, storeSaid } from "./store.ts";
 import { threadsSaid } from "./threads.ts";
 import { workersSaid } from "./workers.ts";
+import { gpuSaid } from "./gpu.ts";
 
 interface Node { id: number; callFrame: { functionName: string; url: string; lineNumber: number } }
 interface CpuProfile { nodes: Node[]; samples: number[]; timeDeltas: number[] }
@@ -88,6 +89,7 @@ export function profileReport(profile: CpuProfile, art: string[], times: [string
     `store: ${storeSaid.back} builds and traces read back on this thread, ${made} builds made on it`,
     threadsSaid(),
     workersSaid(),
+    ...(gpuSaid() ? [gpuSaid()] : []),
     ...(off ? [off] : []),
     "time spent in each function itself, in the art files (what to make faster):",
     ...(artRows.length ? artRows : ["  (none worth naming)"]),

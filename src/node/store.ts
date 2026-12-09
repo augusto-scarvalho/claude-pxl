@@ -60,6 +60,9 @@ let src: string | undefined;
 /** That hash of pxl's own code, once a process ("": edited since it started). */
 export const pxlSources = () => (src ??= sourcesOf(code, performance.timeOrigin));
 
+/** Cache isolation tag set by src/node/gpu.ts when --gpu / PXL_GPU is active (empty on CPU: identical keys). */
+export const gpuTag: { value: () => string } = { value: () => "" };
+
 /**
  * The disk for a project loaded from `files` (p.files, in the order read), `seen` the hash of each as it was read
  * (a file not in it is read now; one not there counts as gone). Undefined: turned off, or pxl changed since it started.
@@ -67,7 +70,8 @@ export const pxlSources = () => (src ??= sourcesOf(code, performance.timeOrigin)
 export function diskOf(files: string[], seen: Map<string, string>): Project["disk"] {
   if (process.env.PXL_CACHE === "0" || !pxlSources()) return undefined;
   // (and the time zone and language a date or a number is written in where the art doesn't say)
-  const { timeZone, locale } = Intl.DateTimeFormat().resolvedOptions(), h = createHash("sha1").update(`${src} ${timeZone} ${locale}\0`);
+  const tag = gpuTag.value();
+  const { timeZone, locale } = Intl.DateTimeFormat().resolvedOptions(), h = createHash("sha1").update(`${src} ${timeZone} ${locale}${tag ? ` ${tag}` : ""}\0`);
   for (const f of files) {
     let b = seen.get(f);
     if (b === undefined) try { b = sha1(readFileSync(f)); } catch { b = "gone"; }
@@ -94,8 +98,11 @@ const fileOf = (key: string) => join(DIR, sha1(key));
 // they have fewer than 256 children), deflated. Beside it, when the field's paint functions are pure, what the paint
 // gave at each hit (a material and a part as one number, two bytes) under its looks too (sdf.ts's Compiled.looks).
 /** The entry's key for a field's key and its rays (undefined: turned off, or pxl changed since it started). */
-export const traceKey = (field: string, rays: Float64Array) =>
-  process.env.PXL_CACHE === "0" || !pxlSources() ? undefined : `trace\0${src}\0${sha1(field)}\0${sha1(new Uint8Array(rays.buffer))}`;
+export const traceKey = (field: string, rays: Float64Array) => {
+  if (process.env.PXL_CACHE === "0" || !pxlSources()) return undefined;
+  const tag = gpuTag.value();
+  return `trace\0${src}\0${tag ? `${tag}\0` : ""}${sha1(field)}\0${sha1(new Uint8Array(rays.buffer))}`;
+};
 kept.on = () => process.env.PXL_CACHE !== "0";
 kept.trace = (field, rays) => {
   const key = traceKey(field, rays);

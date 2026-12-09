@@ -1,0 +1,298 @@
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Instant;
+use wgpu::util::DeviceExt;
+
+pub struct GpuContext {
+  pub cache_path: Option<PathBuf>,
+  pub device: wgpu::Device,
+  pub queue: wgpu::Queue,
+  pub pipeline_cache: Option<wgpu::PipelineCache>,
+  pub lin_buf: wgpu::Buffer,
+  pub srgb_buf: wgpu::Buffer,
+  pub post_pipes: crate::post::PostPipelines,
+  pub vol_pipes: crate::volume::VolumePipelines,
+  pub sdf_pipes: crate::sdf::SdfPipelines,
+}
+
+static CTX: Mutex<Option<GpuContext>> = Mutex::new(None);
+
+pub struct AdapterDesc {
+  pub name: String,
+  pub backend: String,
+  pub device_type: String,
+  pub vendor: u32,
+  pub device: u32,
+  pub has_pipeline_cache: bool,
+  pub has_f64: bool,
+}
+
+pub fn list_adapters() -> Vec<AdapterDesc> {
+  let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+    backends: wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL,
+    ..Default::default()
+  });
+  instance
+    .enumerate_adapters(wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL)
+    .into_iter()
+    .map(|a| {
+      let info = a.get_info();
+      let feat = a.features();
+      AdapterDesc {
+        name: info.name,
+        backend: format!("{:?}", info.backend),
+        device_type: format!("{:?}", info.device_type),
+        vendor: info.vendor,
+        device: info.device,
+        has_pipeline_cache: feat.contains(wgpu::Features::PIPELINE_CACHE),
+        has_f64: feat.contains(wgpu::Features::SHADER_F64),
+      }
+    })
+    .collect()
+}
+
+pub struct InitReport {
+  pub adapter: String,
+  pub backend: String,
+  pub init_ms: f64,
+  pub compile_ms: f64,
+  pub cache_loaded: bool,
+  pub has_pipeline_cache: bool,
+  pub has_f64: bool,
+}
+
+pub fn init_gpu(
+  adapter_filter: Option<&str>,
+  backend_pref: Option<&str>,
+  cache_dir: Option<&str>,
+) -> Result<InitReport, String> {
+  // Drop any existing context cleanly before re-initializing
+  shutdown_gpu()?;
+
+  let t0 = Instant::now();
+  let backends = match backend_pref {
+    Some("vulkan") => wgpu::Backends::VULKAN,
+    Some("dx12") => wgpu::Backends::DX12,
+    Some("metal") => wgpu::Backends::METAL,
+    _ => wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL,
+  };
+  let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+    backends,
+    ..Default::default()
+  });
+
+  let adapters = instance.enumerate_adapters(backends);
+  if adapters.is_empty() {
+    return Err("No compatible GPU adapters found".to_string());
+  }
+
+  // Prefer Vulkan discrete GPUs (supports VkPipelineCache), matching optional substring filter
+  let filter_low = adapter_filter.map(|s| s.to_lowercase());
+  let adapter = adapters
+    .into_iter()
+    .filter(|a| {
+      if let Some(ref f) = filter_low {
+        a.get_info().name.to_lowercase().contains(f)
+      } else {
+        true
+      }
+    })
+    .max_by_key(|a| {
+      let info = a.get_info();
+      let type_score = match info.device_type {
+        wgpu::DeviceType::DiscreteGpu => 100,
+        wgpu::DeviceType::IntegratedGpu => 50,
+        wgpu::DeviceType::VirtualGpu => 20,
+        _ => 10,
+      };
+      let backend_score = match info.backend {
+        wgpu::Backend::Vulkan => 30,
+        wgpu::Backend::Metal => 25,
+        wgpu::Backend::Dx12 => 20,
+        _ => 5,
+      };
+      type_score + backend_score
+    })
+    .ok_or_else(|| {
+      format!(
+        "No GPU adapter matched filter {:?}",
+        adapter_filter.unwrap_or("")
+      )
+    })?;
+
+  let info = adapter.get_info();
+  let avail = adapter.features();
+  let has_pipeline_cache = avail.contains(wgpu::Features::PIPELINE_CACHE);
+  let has_f64 = avail.contains(wgpu::Features::SHADER_F64);
+  let mut req = wgpu::Features::empty();
+  if has_pipeline_cache {
+    req |= wgpu::Features::PIPELINE_CACHE;
+  }
+  if has_f64 {
+    req |= wgpu::Features::SHADER_F64;
+  }
+
+  let mut limits = adapter.limits();
+  limits.max_storage_buffer_binding_size = limits.max_storage_buffer_binding_size.min(512 * 1024 * 1024);
+  limits.max_buffer_size = limits.max_buffer_size.min(512 * 1024 * 1024);
+
+  let (device, queue) = pollster::block_on(adapter.request_device(
+    &wgpu::DeviceDescriptor {
+      label: Some("pxl-gpu"),
+      required_features: req,
+      required_limits: limits,
+      memory_hints: wgpu::MemoryHints::Performance,
+    },
+    None,
+  ))
+  .map_err(|e| format!("request_device failed: {e}"))?;
+
+  let init_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+  // Load persistent pipeline cache from disk if supported and cache_dir given
+  let t1 = Instant::now();
+  let mut cache_loaded = false;
+  let cache_path = cache_dir.map(|d| {
+    PathBuf::from(d).join(format!(
+      "pxl_wgpu_{:?}_{:04x}_{:04x}.cache",
+      info.backend, info.vendor, info.device
+    ))
+  });
+  let pipeline_cache = if has_pipeline_cache {
+    let bytes = cache_path.as_ref().and_then(|p| fs::read(p).ok());
+    if bytes.as_ref().is_some_and(|b| !b.is_empty()) {
+      cache_loaded = true;
+    }
+    Some(unsafe {
+      device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+        label: Some("pxl-pipeline-cache"),
+        data: bytes.as_deref(),
+        fallback: true,
+      })
+    })
+  } else {
+    None
+  };
+
+  // Upload exact pxl LIN[256] and SRGB[4096] LUTs once
+  let lin: Vec<f32> = (0..256)
+    .map(|v| {
+      let s = v as f64 / 255.0;
+      (if s <= 0.04045 {
+        s / 12.92
+      } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+      }) as f32
+    })
+    .collect();
+  let srgb: Vec<u32> = (0..4096)
+    .map(|i| {
+      let l = i as f64 / 4095.0;
+      let v = if l <= 0.0031308 {
+        12.92 * l
+      } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+      };
+      (255.0 * v).round().clamp(0.0, 255.0) as u32
+    })
+    .collect();
+  let lin_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    label: Some("pxl-lin-lut"),
+    contents: bytemuck::cast_slice(&lin),
+    usage: wgpu::BufferUsages::STORAGE,
+  });
+  let srgb_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    label: Some("pxl-srgb-lut"),
+    contents: bytemuck::cast_slice(&srgb),
+    usage: wgpu::BufferUsages::STORAGE,
+  });
+
+  let pc = pipeline_cache.as_ref();
+  let post_pipes = crate::post::PostPipelines::new(&device, pc);
+  let vol_pipes = crate::volume::VolumePipelines::new(&device, pc);
+  let sdf_pipes = crate::sdf::SdfPipelines::new(&device, pc);
+  let compile_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+  // Persist pipeline cache immediately after creating pipelines
+  if let (Some(ref c), Some(ref p)) = (&pipeline_cache, &cache_path) {
+    if let Some(data) = c.get_data() {
+      if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+      }
+      let _ = fs::write(p, &data);
+    }
+  }
+
+  let report = InitReport {
+    adapter: info.name.clone(),
+    backend: format!("{:?}", info.backend),
+    init_ms,
+    compile_ms,
+    cache_loaded,
+    has_pipeline_cache,
+    has_f64,
+  };
+
+  let ctx = GpuContext {
+    cache_path,
+    device,
+    queue,
+    pipeline_cache,
+    lin_buf,
+    srgb_buf,
+    post_pipes,
+    vol_pipes,
+    sdf_pipes,
+  };
+  *CTX.lock().map_err(|_| "GPU mutex poisoned".to_string())? = Some(ctx);
+  Ok(report)
+}
+
+pub fn with_ctx<R, F: FnOnce(&GpuContext) -> Result<R, String>>(f: F) -> Result<R, String> {
+  let guard = CTX.lock().map_err(|_| "GPU mutex poisoned".to_string())?;
+  let ctx = guard
+    .as_ref()
+    .ok_or_else(|| "GPU not initialized: call init() first".to_string())?;
+  f(ctx)
+}
+
+pub fn shutdown_gpu() -> Result<(), String> {
+  let mut guard = CTX.lock().map_err(|_| "GPU mutex poisoned".to_string())?;
+  if let Some(ctx) = guard.take() {
+    ctx.device.poll(wgpu::Maintain::Wait);
+    if let (Some(ref c), Some(ref p)) = (&ctx.pipeline_cache, &ctx.cache_path) {
+      if let Some(data) = c.get_data() {
+        if let Some(parent) = p.parent() {
+          let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(p, &data);
+      }
+    }
+    drop(ctx);
+  }
+  Ok(())
+}
+
+/// Synchronously read back a GPU buffer mapped for CPU reading.
+pub fn read_buffer<T: bytemuck::Pod>(
+  device: &wgpu::Device,
+  staging: &wgpu::Buffer,
+  count: usize,
+) -> Result<Vec<T>, String> {
+  let slice = staging.slice(..);
+  let (tx, rx) = std::sync::mpsc::channel();
+  slice.map_async(wgpu::MapMode::Read, move |res| {
+    let _ = tx.send(res);
+  });
+  device.poll(wgpu::Maintain::Wait);
+  rx.recv()
+    .map_err(|_| "buffer map channel dropped".to_string())?
+    .map_err(|e| format!("buffer map failed: {e:?}"))?;
+  let data = slice.get_mapped_range();
+  let typed: &[T] = bytemuck::cast_slice(&data);
+  let out = typed[..count].to_vec();
+  drop(data);
+  staging.unmap();
+  Ok(out)
+}

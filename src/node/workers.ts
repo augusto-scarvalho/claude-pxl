@@ -20,6 +20,7 @@ import { kept } from "../core/surface.ts";
 import { loadProject } from "./load.ts";
 import { decode, encode, sha1, storeSaid } from "./store.ts";
 import { crowd, guess, workersFor, workersSaw } from "./threads.ts";
+import { isGpuActive } from "./gpu.ts";
 
 // (the traces this thread asked the store for, read back or not: a build that read most of its own back was made
 // warm, at a fraction of its cold ms, and is weighed only against warm ones; --no-cache reads none)
@@ -61,6 +62,10 @@ export function startWorkers(p: Project, file: string, opts: ProjectOptions, cmd
   const t0 = hooked ? performance.now() : 0;
   if (!hooked) { hooked = true; process.on("exit", () => done?.()); }
   if (p.early) return;
+  if (isGpuActive() && !process.env.PXL_WORKERS) {
+    Object.assign(stats, { n: 1, why: "GPU active on main thread (set PXL_WORKERS=N to override)", jobs: 0, made: 0, served: 0, here: 0, refused: 0, waited: 0, est: 0, ms: 0, cut: 0 });
+    return;
+  }
   const id = sha1(`${cmd}\0${file}`), pick = workersFor(id);
   if (pick.alone) crowd();
   // never more than the free memory holds: each worker the project as loaded here and the builds it keeps

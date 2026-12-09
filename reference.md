@@ -1234,6 +1234,15 @@ machine's number (measured again when Node or the processor change, or after 30 
 commands. A file not seen for 30 days leaves it, and the oldest beyond 200 files; nothing leaves the machine, and
 deleting `pxl-threads.json` starts over.
 
+**Optional GPU acceleration (`--gpu`).** Opt-in Rust `wgpu` native addon (`native/pxl-gpu/`, built locally with
+`npm run build:gpu`, zero native dependency required by default). Passing `--gpu` (or `--gpu-adapter <name>`, or
+setting `PXL_GPU=1` / `PXL_GPU=<adapter>`) runs `post()` (images ≥ 256×256), `volume()` (3D density grid, self-shadow
+and ray integration), and large `surface()` SDF traces (≥ 4096 cells, analytical primitives + `rig3d` `j.sweep()` via
+2D LUTs) on the GPU, caching compiled Vulkan pipelines on disk beside `pxl-threads.json` (~70 ms warm startup). Fields
+containing arbitrary non-sweep `sdf.field()` closures, tiny surfaces, or machines without the addon fall back cleanly
+to CPU. GPU builds and traces are stored under isolated cache keys (`gpu:wgpu-v1`) so they never mix with CPU caches,
+and `--gpu` runs on the main thread (skipping CPU build workers unless `PXL_WORKERS=N` is set).
+
 **What `build --profile` says** of them: how many threads marched and why; how many workers and why, and what the
 file's log holds (how many commands, on how many workers, what each read); the traced fields not kept, a function in
 them not `pure()`; the build and the top-level names that stopped the keeping. The `build` paragraphs above say what

@@ -152,6 +152,11 @@ function lookup(L: Lut, r: number, g: number, b: number, out: Float64Array): voi
 
 const byte = (v: number) => (v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v));
 
+/** Optional GPU acceleration hook for post() (set by src/node/gpu.ts when --gpu / PXL_GPU is enabled). */
+export const gpuPost: {
+  apply?: (img: Img, o: PostOpts, fogColor: Color | null, frame: number) => boolean;
+} = {};
+
 /** `pal`: the palette the picture goes back to; `frame`: the clock's frame, for the grain. */
 export function applyPost(img: Img, o: PostOpts, fogColor: Color | null, pal?: Palette, frame = 0): void {
   const { w, h } = img, n = w * h, D = img.depth, E = img.emit;
@@ -160,13 +165,42 @@ export function applyPost(img: Img, o: PostOpts, fogColor: Color | null, pal?: P
   for (const [k, lo, hi] of [["sharp", 0, Infinity], ...(Array.isArray(o.soft) ? [] : [["soft", 1e-6, Infinity] as const]), ["blur", 0, Infinity], ["vignette", 0, 1]] as const)
     if (o[k] !== undefined && !num(o[k], lo, hi)) throw new PxError(`post: ${k} must be a number from ${lo === 1e-6 ? "above 0" : lo}${hi < Infinity ? ` to ${hi}` : ""}, got ${JSON.stringify(o[k])}`);
   if ((o.blur || o.fog) && !D) throw new PxError("post: blur and fog go by the depth mesh() draws: put post() after a mesh() in the same sprite or scene (not in a layer)");
-  const R = new Float32Array(n), G = new Float32Array(n), B = new Float32Array(n);
-  for (let i = 0; i < n; i++) { const c = img.data[i]; R[i] = LIN[c >>> 24]; G[i] = LIN[(c >>> 16) & 255]; B[i] = LIN[(c >>> 8) & 255]; }
-
   if (o.fog) {
     const { from, to, max = 0.6 } = o.fog;
     if (fogColor === null || !Number.isFinite(from) || !(to > from) || !num(max, 0, 1)) throw new PxError(`post: fog is { color, from, to, max? }: a color, the depth in m where the haze starts and where it reaches max (0..1, default 0.6), got ${JSON.stringify(o.fog)}`);
-    const fr = LIN[fogColor >>> 24], fg = LIN[(fogColor >>> 16) & 255], fb = LIN[(fogColor >>> 8) & 255];
+  }
+  let fd = 0;
+  if (o.blur) {
+    const [fc, fr] = o.focus ?? [w >> 1, h >> 1];
+    if (!(Number.isFinite(fc) && Number.isFinite(fr))) throw new PxError(`post: focus is the pixel [col, row] whose depth is sharp, got ${JSON.stringify(o.focus)}`);
+    fd = D![Math.max(0, Math.min(h - 1, Math.floor(fr))) * w + Math.max(0, Math.min(w - 1, Math.floor(fc)))];
+    if (!(fd < Infinity)) throw new PxError(`post: mesh() drew nothing at the focus [${fc}, ${fr}]: focus on a pixel of its ground or things`);
+  }
+  if (o.bloom) {
+    const bo = typeof o.bloom === "number" ? { strength: o.bloom } : o.bloom;
+    const above = bo.above ?? 0.75, r = bo.r ?? w / 40, strength = bo.strength ?? 0.6;
+    if (!num(above, 0, 1) || !num(r, 1e-6, Infinity) || !num(strength, 0, Infinity) || (bo.levels !== undefined && !(Number.isInteger(bo.levels) && bo.levels >= 1 && bo.levels <= 8)) || (bo.spread !== undefined && !num(bo.spread, 0, 1)))
+      throw new PxError(`post: bloom is a strength, or { above (0..1), r (px), strength }, or Three's { above, strength, levels (1..8), spread (0..1) }, got ${JSON.stringify(o.bloom)}`);
+    if (bo.levels !== undefined && bo.r !== undefined) throw new PxError("post: bloom's levels set their own sizes: give levels or r, not both");
+  }
+  const K = o.pixel ?? 1;
+  if (!(Number.isInteger(K) && K >= 1)) throw new PxError(`post: pixel is how many px an art pixel takes, a whole number from 1, got ${JSON.stringify(o.pixel)}`);
+  if (o.sharpen !== undefined && !num(o.sharpen, 0, 4)) throw new PxError(`post: sharpen is how far each pixel steps from its neighbours, 0 to 4, got ${JSON.stringify(o.sharpen)}`);
+  const lut = o.lut === undefined ? undefined : "cube" in o.lut ? o.lut : { cube: o.lut, amount: 1 }, la = lut?.amount ?? 1;
+  if (lut && !(lut.cube && Number.isInteger(lut.cube.size) && lut.cube.data instanceof Float32Array && num(la, 0, 1)))
+    throw new PxError('post: lut is a .cube file ("dusk.cube") or a LUT strip ("dusk.png"), or { cube: "dusk.cube", amount (0..1) }');
+  const go = o.grain === undefined ? undefined : typeof o.grain === "number" ? { amount: o.grain } : o.grain, ga = go?.amount ?? 0.05;
+  if (go && (!num(ga, 0, 1) || !(go.seed === undefined || Number.isInteger(go.seed)) || !(go.animated === undefined || typeof go.animated === "boolean"))) throw new PxError(`post: grain is an amount (0..1), or { amount, seed, animated }, got ${JSON.stringify(o.grain)}`);
+
+  const data = img.data;
+  const hasGpuWork = !!(o.fog || o.blur || o.bloom || o.vignette || o.sharpen || (lut && la) || (go && ga));
+  if (!(hasGpuWork && gpuPost.apply?.(img, o, fogColor, frame))) {
+  const R = new Float32Array(n), G = new Float32Array(n), B = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const c = data[i]; R[i] = LIN[c >>> 24]; G[i] = LIN[(c >>> 16) & 255]; B[i] = LIN[(c >>> 8) & 255]; }
+
+  if (o.fog) {
+    const { from, to, max = 0.6 } = o.fog;
+    const fr = LIN[fogColor! >>> 24], fg = LIN[(fogColor! >>> 16) & 255], fb = LIN[(fogColor! >>> 8) & 255];
     for (let i = 0; i < n; i++) {
       if (!(D![i] < Infinity)) continue;
       const t = clamp01((D![i] - from) / (to - from)) * max;
@@ -175,10 +209,6 @@ export function applyPost(img: Img, o: PostOpts, fogColor: Color | null, pal?: P
   }
 
   if (o.blur) {
-    const [fc, fr] = o.focus ?? [w >> 1, h >> 1];
-    if (!(Number.isFinite(fc) && Number.isFinite(fr))) throw new PxError(`post: focus is the pixel [col, row] whose depth is sharp, got ${JSON.stringify(o.focus)}`);
-    const fd = D![Math.max(0, Math.min(h - 1, Math.floor(fr))) * w + Math.max(0, Math.min(w - 1, Math.floor(fc)))];
-    if (!(fd < Infinity)) throw new PxError(`post: mesh() drew nothing at the focus [${fc}, ${fr}]: focus on a pixel of its ground or things`);
     const sharp = o.sharp ?? 1, [softN, softF] = Array.isArray(o.soft) ? o.soft : [o.soft ?? 4, o.soft ?? 4];
     // each pixel's blur, 0 sharp to 1 full; nothing drawn there is as far as it gets
     const coc = new Float32Array(n), near = new Uint8Array(n);
@@ -231,13 +261,6 @@ export function applyPost(img: Img, o: PostOpts, fogColor: Color | null, pal?: P
     }
   }
 
-  if (o.bloom) {
-    const bo = typeof o.bloom === "number" ? { strength: o.bloom } : o.bloom;
-    const above = bo.above ?? 0.75, r = bo.r ?? w / 40, strength = bo.strength ?? 0.6;
-    if (!num(above, 0, 1) || !num(r, 1e-6, Infinity) || !num(strength, 0, Infinity) || (bo.levels !== undefined && !(Number.isInteger(bo.levels) && bo.levels >= 1 && bo.levels <= 8)) || (bo.spread !== undefined && !num(bo.spread, 0, 1)))
-      throw new PxError(`post: bloom is a strength, or { above (0..1), r (px), strength }, or Three's { above, strength, levels (1..8), spread (0..1) }, got ${JSON.stringify(o.bloom)}`);
-    if (bo.levels !== undefined && bo.r !== undefined) throw new PxError("post: bloom's levels set their own sizes: give levels or r, not both");
-  }
   if (o.bloom && typeof o.bloom === "object" && o.bloom.levels) {
     // Three's UnrealBloomPass: the part brighter than `above` (a knee of 0.01), at half size; then at
     // each level blurred (3, 5, 7... of its own px), halved for the next; all added back, the first
@@ -321,15 +344,6 @@ export function applyPost(img: Img, o: PostOpts, fogColor: Color | null, pal?: P
     for (let i = 0; i < n; i++) { R[i] *= v[i]; G[i] *= v[i]; B[i] *= v[i]; }
   }
 
-  const K = o.pixel ?? 1;
-  if (!(Number.isInteger(K) && K >= 1)) throw new PxError(`post: pixel is how many px an art pixel takes, a whole number from 1, got ${JSON.stringify(o.pixel)}`);
-  if (o.sharpen !== undefined && !num(o.sharpen, 0, 4)) throw new PxError(`post: sharpen is how far each pixel steps from its neighbours, 0 to 4, got ${JSON.stringify(o.sharpen)}`);
-  const lut = o.lut === undefined ? undefined : "cube" in o.lut ? o.lut : { cube: o.lut, amount: 1 }, la = lut?.amount ?? 1;
-  if (lut && !(lut.cube && Number.isInteger(lut.cube.size) && lut.cube.data instanceof Float32Array && num(la, 0, 1)))
-    throw new PxError('post: lut is a .cube file ("dusk.cube") or a LUT strip ("dusk.png"), or { cube: "dusk.cube", amount (0..1) }');
-  const go = o.grain === undefined ? undefined : typeof o.grain === "number" ? { amount: o.grain } : o.grain, ga = go?.amount ?? 0.05;
-  if (go && (!num(ga, 0, 1) || !(go.seed === undefined || Number.isInteger(go.seed)) || !(go.animated === undefined || typeof go.animated === "boolean"))) throw new PxError(`post: grain is an amount (0..1), or { amount, seed, animated }, got ${JSON.stringify(o.grain)}`);
-  const data = img.data;
   for (let i = 0; i < n; i++) if (data[i] !== TRANSPARENT) data[i] = fromLinear(R[i], G[i], B[i], data[i]);
 
   if (o.sharpen) {
@@ -381,6 +395,7 @@ export function applyPost(img: Img, o: PostOpts, fogColor: Color | null, pal?: P
         data[i] = v;
       }
     }
+  }
   }
 
   if (o.palette !== undefined) {

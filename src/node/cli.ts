@@ -37,6 +37,7 @@ import { listProject, listText } from "./list.ts";
 import { readMedia } from "./media.ts";
 import { study } from "../core/study.ts";
 import { profileReport, profiled } from "./profile.ts";
+import { enableGpu, enableGpuFromEnv } from "./gpu.ts";
 
 const USAGE = `pxl — pixel-art DSL
 
@@ -269,7 +270,9 @@ Art files may be .js or .ts. Default out dir: <art file dir>/out. A build that t
 frame) is kept on disk and read back by a later command making the same build; --no-cache (any command)
 or PXL_CACHE=0 builds everything. PXL_THREADS=N forces how many threads march a big trace of a pure()
 field, PXL_WORKERS=N how many worker threads check and build share a file's builds among (1: one thread).
-What is kept and when not, where, and how those numbers are found: pxl help "kept builds".`;
+--gpu (or PXL_GPU=1) enables optional Rust wgpu GPU acceleration for post(), volume() and big surface()
+SDFs when the native addon is built (npm run build:gpu); --gpu-adapter <name> (or PXL_GPU=<name>) picks
+a specific GPU adapter. What is kept and when not, where, and how those numbers are found: pxl help "kept builds".`;
 
 interface Args {
   cmd?: string;
@@ -340,6 +343,8 @@ interface Args {
   fps?: number;
   px?: number;
   world?: boolean;
+  gpu?: boolean;
+  gpuAdapter?: string;
 }
 
 function parse(argv: string[]): Args {
@@ -438,6 +443,8 @@ function parse(argv: string[]): Args {
     else if (v === "--profile") a.profile = true;
     else if (v === "--world") a.world = true;
     else if (v === "--no-cache") process.env.PXL_CACHE = "0";
+    else if (v === "--gpu") a.gpu = true;
+    else if (v === "--gpu-adapter") { a.gpu = true; a.gpuAdapter = val(); }
     else if (v === "--colors") a.colors = Number(val());
     else if (v === "--to") {
       const m = /^(\d+)x(\d+)$/.exec(val().trim());
@@ -504,6 +511,11 @@ export async function main(argv: string[]): Promise<number> {
   if (!a.cmd || a.cmd === "usage" || !a.file) {
     console.log(USAGE);
     return a.cmd === "usage" ? 0 : 2;
+  }
+  if (a.gpu) {
+    enableGpu({ adapter: a.gpuAdapter ?? process.env.PXL_GPU_ADAPTER, backend: process.env.PXL_GPU_BACKEND, quiet: a.quiet });
+  } else {
+    enableGpuFromEnv(a.quiet);
   }
   const file = resolve(normWinSpec(a.file));
   const outDir = typeof a.out === "string" ? resolve(normWinSpec(a.out)) : join(dirname(file), "out");

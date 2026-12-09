@@ -6,3 +6,7 @@ FEEDBACK.md
 
 # pxl shot --vs: the other version, written next to the file while it builds
 ._vs_*
+
+# Optional Rust wgpu GPU addon build artifacts
+native/pxl-gpu/target/
+native/pxl-gpu/*.node

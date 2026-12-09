@@ -195,6 +195,8 @@ interface Tracer {
   hit(o: V3, d: V3, t0: number, t1: number, e: number): number;
   /** the last hit's normal, material and part (-1 none) */
   shade(p: V3, e: number): { n: V3; m: number; part?: number };
+  /** shade with an already-computed normal (GPU march returns both hit t and tetrahedron normal) */
+  shadeN?(p: V3, n: V3): { n: V3; m: number; part?: number };
   /** how far off a surface a ray to the light starts */
   lift(e: number): number;
   /** how shut in a point is (creases), 0..1, if it says */
@@ -209,6 +211,8 @@ interface Tracer {
   impure?: Sdf;
   /** a pure field, compiled, and its march's stretch: what another thread marches it by (spread) */
   pure?: { C: Compiled; lip: number };
+  /** an SDF field with its clock and compiled form, for optional GPU ray-marching */
+  sdf?: { field: Sdf; clock: Clock; C: Compiled; lip: number };
   /**
    * a pure field's shade in two, kept with its hits (what is the field's alone, then the paint): `field` the normal into
    * n and which child each of its `slots` joins takes there into w, at the i-th hit; `again` those read back; `paint`
@@ -217,7 +221,9 @@ interface Tracer {
    * the field
    */
   own?: {
-    slots: number; field(p: V3, e: number, n: Float64Array, w: Int32Array, i: number): V3; again(n: Float64Array, w: Slots, i: number): V3;
+    slots: number; field(p: V3, e: number, n: Float64Array, w: Int32Array, i: number): V3;
+    fieldN?(p: V3, n: V3, nk: Float64Array, wk: Int32Array, i: number): V3;
+    again(n: Float64Array, w: Slots, i: number): V3;
     paint(p: V3, n: V3): number; shade(n: V3, v: number): { n: V3; m: number; part?: number }; looks(): Compiled["looks"]; of: Sdf;
   };
 }
@@ -256,6 +262,7 @@ export const kept: {
  */
 export const spread: {
   threads?: () => number; march?: (P: { C: Compiled; lip: number }, rays: Float64Array) => { t: Float64Array; ms: number } | undefined;
+  gpu?: (P: { field: Sdf; clock: Clock; C: Compiled; lip: number }, rays: Float64Array) => { t: Float64Array; n: Float32Array; ms: number } | undefined;
   timed?: (P: { C: Compiled; lip: number }, cells: number, ms: number) => void;
 } = {};
 /** (a trace of fewer cells is marched here: not worth the handover) */
@@ -274,7 +281,7 @@ export const marchOf = (d: (x: number, y: number, z: number) => number, lip: num
   };
 
 /** A field's surface: marched by its distance. */
-function fieldTracer(C: Compiled, f: Sdf): Tracer {
+function fieldTracer(C: Compiled, f: Sdf, clock: Clock): Tracer {
   const lip = C.lip * 1.05, d = C.d, march = marchOf(d, lip), R = C.route, S = R ? R.W.length : 0;
   // the normal (four taps, Inigo Quilez's tetrahedron); the material there (mp: the joins' choices worked out, then read)
   const normal = (p: V3, e: number) => {
@@ -286,12 +293,15 @@ function fieldTracer(C: Compiled, f: Sdf): Tracer {
   return {
     lo: C.lo, hi: C.hi, names: C.mats, parts: C.parts, get key() { return C.pure ? `${C.key}|${lip}` : undefined; }, intact: C.intact, impure: C.pure ? undefined : f,
     pure: C.pure ? { C, lip } : undefined,
+    sdf: { field: f, clock, C, lip },
     hit: (o, r, t0, t1, e) => march(o[0], o[1], o[2], r[0], r[1], r[2], t0, t1, e),
     shade: (p, e) => at(p, normal(p, e), C.mp),
+    shadeN: (p, n) => at(p, n, C.mp),
     // (the same steps as shade's, the field's kept: the normal as computed, W as the tracking pass left it)
     own: {
       slots: S,
       field: (p, e, nk, wk, i) => { const n = normal(p, e); nk[3 * i] = n[0]; nk[3 * i + 1] = n[1]; nk[3 * i + 2] = n[2]; if (R) { R.track(p[0], p[1], p[2]); wk.set(R.W, i * S); } return n; },
+      fieldN: (p, n, nk, wk, i) => { nk[3 * i] = n[0]; nk[3 * i + 1] = n[1]; nk[3 * i + 2] = n[2]; if (R) { R.track(p[0], p[1], p[2]); wk.set(R.W, i * S); } return n; },
       again: (nk, wk, i) => { if (R) R.W.set(wk.subarray(i * S, i * S + S)); return [nk[3 * i], nk[3 * i + 1], nk[3 * i + 2]]; },
       paint: (p, n) => (R ? R.raw : C.mp)(p[0], p[1], p[2], n[0], n[1], n[2]),
       shade: split, looks: () => C.looks, of: f,
@@ -355,10 +365,10 @@ export function drawSurface(c: SurfaceCanvas, field: unknown, o: SurfaceOpts = {
   if (!(field instanceof Sdf)) throw new PxError(`surface(field, opts) draws a distance field (sdf.sphere(...) and the rest)${field && typeof field === "object" && "kind" in field ? `, not ${article((field as { kind: string }).kind)}` : ""}`);
   // a builder's field made without a ppm: made again at the one it is drawn at, its texture in screen px
   const f = atPpm(field, drawnPpm(o.view, o.ppm, o.at, o.pixel ?? c.k ?? 1))?.field ?? field;
-  const C = compile(f, clockOf(c));
+  const clk = clockOf(c), C = compile(f, clk);
   if (isEmpty(C.lo, C.hi)) return;
   finite(C);
-  drawTraced(c, fieldTracer(C, f), { ...o, clean: o.clean ?? true }, "surface");
+  drawTraced(c, fieldTracer(C, f, clk), { ...o, clean: o.clean ?? true }, "surface");
 }
 
 /** Draw a voxel grid, or a field made voxels of `size` m at this moment, a cube to a cell (see the top of this file). */
@@ -563,7 +573,7 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
   // what the march found, kept under the field's key and these rays (kept): read back, or kept once made
   // (each cell aimed once: its ray, and its nine numbers in `rays`, the trace's key; the hits read back, or all
   // marched here, timed as one: the cells below then take theirs in order, shading as they did)
-  let hits: Float64Array | undefined, cells: (typeof ar | undefined)[] | undefined, rays: Float64Array | undefined, ri = 0;
+  let hits: Float64Array | undefined, gn: Float32Array | undefined, cells: (typeof ar | undefined)[] | undefined, rays: Float64Array | undefined, ri = 0;
   // (and with them, at each hit in order, what of its shade is the field's alone (T.own): its normal and the joins'
   // choices, read back (kn, kw), or worked out as shade() does, timed, and kept with the hits after the cells below)
   let kn: Float64Array | undefined, kw: Slots | undefined, keepHits: (() => void) | undefined, hi = 0, ownMs = 0;
@@ -575,8 +585,9 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
   // (a pure field's trace big enough, where more threads march faster (spread): its rays aimed first, as for the store,
   // and marched there, or here when they can't be; each such trace timed while the number is measured)
   const big = !!T.pure && N >= SPREAD_MIN, th = big ? spread.threads?.() ?? 1 : 1, many = th > 1;
-  let w0 = big && spread.timed ? performance.now() : 0, k: ReturnType<NonNullable<typeof kept.trace>> = undefined;
-  if (key || many) {
+  const wantGpu = !!T.sdf && !!spread.gpu && N >= SPREAD_MIN;
+  let w0 = big && !wantGpu && spread.timed ? performance.now() : 0, k: ReturnType<NonNullable<typeof kept.trace>> = undefined;
+  if (key || many || wantGpu) {
     const all = new Float64Array(GW * GH * 9), rs: typeof cells = new Array(GW * GH);
     let n = 0;
     for (let gy = 0; gy < GH; gy++) for (let gx = 0; gx < GW; gx++) if (aim(gx, gy)) {
@@ -586,16 +597,19 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
     }
     const mine = all.slice(0, n);
     k = key ? kept.trace!(key, mine) : undefined;
-    if (k || many) {
+    if (k || many || wantGpu) {
       if (k) intact();
       cells = rs; rays = mine;
       // (read back only whole: a hit's three numbers and its joins' choices for each hit, or all of it made again)
       const S = T.own!.slots, H = k?.t?.length === n / 9 ? hitsIn(k.t) : -1;
       if (H >= 0 && k!.n?.length === 3 * H && k!.w?.length === S * H) { hits = k!.t; kn = k!.n; kw = k!.w; w0 = 0; }
       else {
-        const m0 = performance.now(), s = many ? spread.march!(T.pure!, mine) : undefined;
-        let ms = s?.ms ?? 0;
-        if (s) hits = s.t;
+        const m0 = performance.now();
+        const gs = wantGpu && n > 0 ? spread.gpu!(T.sdf!, mine) : undefined;
+        const s = !gs && many ? spread.march!(T.pure!, mine) : undefined;
+        let ms = gs?.ms ?? s?.ms ?? 0;
+        if (gs) { hits = gs.t; gn = gs.n; w0 = 0; }
+        else if (s) hits = s.t;
         else {
           const t = (hits = new Float64Array(n / 9));
           for (let i = 0, j = 0; i < rs.length; i++) { const a = rs[i]; if (a) { t[j] = T.hit(a.o, a.d, mine[9 * j + 6], mine[9 * j + 7], mine[9 * j + 8]); j++; } }
@@ -630,8 +644,8 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
   const hit = left ? (q: V3, w: V3, a: number, b: number, e: number) => { const m0 = performance.now(), t = T.hit(q, w, a, b, e); marched += performance.now() - m0; return t; } : T.hit;
   for (let gy = 0; gy < GH; gy++)
     for (let gx = 0; gx < GW; gx++) {
-      let r: typeof ar, e: number, t: number;
-      if (hits) { const a = cells![gy * GW + gx]; if (!a) continue; r = a; e = rays![9 * ri + 8]; t = hits[ri++]; }
+      let r: typeof ar, e: number, t: number, rIdx = -1;
+      if (hits) { const a = cells![gy * GW + gx]; if (!a) continue; r = a; rIdx = ri++; e = rays![9 * rIdx + 8]; t = hits[rIdx]; }
       else { if (!aim(gx, gy)) continue; r = ar!; e = ae; t = hit(r.o, r.d, at0, at1, e); }
       const cx = (gx0 + gx) * K + K / 2, cy = (gy0 + gy) * K + K / 2;
       if (t < 0) continue;
@@ -641,10 +655,14 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
       if (vis) { const q = c.index(cx - K / 2, cy - K / 2); if (q >= 0 && vis[q] < depth[i]) hidden[i] = 1; }
       // the normal, the material there, the light
       let s: ReturnType<Tracer["shade"]>;
-      if (!kn) s = T.shade(p, e);
+      if (!kn) s = gn ? T.shadeN!(p, [gn[3 * rIdx], gn[3 * rIdx + 1], gn[3 * rIdx + 2]]) : T.shade(p, e);
       else {
         let nn: V3, v: number;
-        if (keepHits) { const m0 = performance.now(); nn = T.own!.field(p, e, kn, kw as Int32Array, hi); ownMs += performance.now() - m0; }
+        if (keepHits) {
+          const m0 = performance.now();
+          nn = gn ? T.own!.fieldN!(p, [gn[3 * rIdx], gn[3 * rIdx + 1], gn[3 * rIdx + 2]], kn, kw as Int32Array, hi) : T.own!.field(p, e, kn, kw as Int32Array, hi);
+          ownMs += performance.now() - m0;
+        }
         else nn = pv ? [kn[3 * hi], kn[3 * hi + 1], kn[3 * hi + 2]] : T.own!.again(kn, kw!, hi);
         if (pv) v = pv[hi];
         else if (timePaint) { const m0 = performance.now(); v = T.own!.paint(p, nn); paintMs += performance.now() - m0; if (pk) pk[hi] = v; }
