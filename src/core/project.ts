@@ -17,6 +17,7 @@ import { VOLUME_OPTS } from "./volume.ts";
 import { SPLAT_OPTS, Splats, makeSplats } from "./splats.ts";
 import { type Model3DFacesOpts, type Model3DMesh, type Model3DRenderOpts, type Model3DSource, modelToMeshFaces } from "./model3d-render.ts";
 import { CRITTERS_OPTS, MARKS_OPTS, type TimeOfDayOpts, timeOfDay } from "./atmosphere.ts";
+import { delightImg } from "./delight.ts";
 import { scatter } from "./scatter.ts";
 import { DECAL_OPTS, hasHeadingViews } from "./decal.ts";
 import { BUILDERS, type Built, PX, atPpm, defineBuilder, remakeable } from "./builders.ts";
@@ -183,9 +184,9 @@ export const OP_OPTS: Record<string, string[]> = {
 };
 
 export const ASSET_OPTS: Record<AssetKind, string[]> = {
-  sprite: ["w", "h", "bg", "base", "frame", "mx", "my", "swap", "flip", "rot", "angle", "rotate", "outline", "outline8", "outlineHoles", "ink", "inline", "selout", "caps", "floor", "inner", "innerSkip", "form", "aa", "crop", "layers", "pivot", "sockets", "wrap", "slice", "png", "frozen", "normals", "area", "key", "palettize", "shrink", "facing", "height", "twin", "register", "genre", "category"],
+  sprite: ["w", "h", "bg", "base", "frame", "mx", "my", "swap", "flip", "rot", "angle", "rotate", "outline", "outline8", "outlineHoles", "ink", "inline", "selout", "caps", "floor", "inner", "innerSkip", "form", "aa", "crop", "layers", "pivot", "sockets", "wrap", "slice", "png", "frozen", "normals", "area", "key", "delight", "palettize", "shrink", "facing", "height", "twin", "register", "genre", "category"],
   scene: ["w", "h", "bg", "mx", "my", "swap", "flip", "rot", "angle", "rotate", "outline", "outline8", "outlineHoles", "inline", "selout", "floor", "inner", "innerSkip", "form", "crop", "layers", "pivot", "wrap", "world", "frames", "fps", "loop", "check", "expect", "pixel", "sizes", "camera"],
-  anim: ["w", "h", "bg", "base", "mx", "my", "swap", "flip", "rot", "angle", "rotate", "outline", "outline8", "outlineHoles", "ink", "inline", "selout", "caps", "floor", "inner", "innerSkip", "form", "aa", "crop", "layers", "pivot", "sockets", "wrap", "slice", "png", "normals", "area", "key", "palettize", "shrink", "fps", "frames", "ms", "loop", "dir", "facing", "height", "twin", "register", "world", "check", "genre", "category", "camera"],
+  anim: ["w", "h", "bg", "base", "mx", "my", "swap", "flip", "rot", "angle", "rotate", "outline", "outline8", "outlineHoles", "ink", "inline", "selout", "caps", "floor", "inner", "innerSkip", "form", "aa", "crop", "layers", "pivot", "sockets", "wrap", "slice", "png", "normals", "area", "key", "delight", "palettize", "shrink", "fps", "frames", "ms", "loop", "dir", "facing", "height", "twin", "register", "world", "check", "genre", "category", "camera"],
 };
 const FRAME_OPTS = ["ms", "hold"];
 /** Longest loop a combined timeline may have (ms); longer ones are cut. */
@@ -455,6 +456,12 @@ export class Project implements BuildCtx {
         if (!Array.isArray(a) || a.length !== 4 || !a.every(Number.isInteger) || a[2] < 1 || a[3] < 1 || a[0] < 0 || a[1] < 0 || a[0] + a[2] > img.w || a[1] + a[3] > img.h)
           throw new PxError(`area must be [x, y, w, h] inside the ${img.w}x${img.h} image, got ${JSON.stringify(a)}`);
         img = img.sub(a[0], a[1], a[2], a[3]);
+      }
+      if (o.delight !== undefined && o.delight !== false) {
+        const k = o.delight === true ? 0.75 : o.delight;
+        if (typeof k !== "number" || !Number.isFinite(k) || k <= 0 || k > 1)
+          throw new PxError(`delight must be true or a strength in (0, 1], got ${JSON.stringify(o.delight)}`);
+        img = delightImg(img, k);
       }
       if (o.shrink !== undefined) {
         const k = typeof o.shrink === "number" ? o.shrink : (o.shrink as { by: number }).by, out = shrinkBy(img, o.shrink, this.pal);

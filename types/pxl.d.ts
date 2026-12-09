@@ -125,6 +125,8 @@ declare global {
     frozen?: string;
     /** With png: this "#rrggbb" read as clear, before area, shrink and palettize (a ripped sheet's cell fill). */
     key?: string;
+    /** With png: flatten baked directional lighting toward flat albedo in OKLab (`true` = 0.75, or `0..1` strength) while keeping outlines, speculars, and per-material contrast before relight()/lighting(). */
+    delight?: boolean | number;
     /** With png: its normal map, a PNG laid out as it (green up: pxl's _n.png, Sprite Fusion's), read as data; an anim's frames from the same rectangles. */
     normals?: string;
     /** Shrink the PNG (or the base: a 3D draft drawn k times over) by a whole factor: each block becomes its most common opaque color. { by, cover, ink }: its edges treated: the silhouette from coverage (cover 0.5) and evened, inner tones by vote, the line by its own vote on the edge, its gaps closed (ink: its keys, default the colors it lines its edge with; false none). */
@@ -153,7 +155,7 @@ declare global {
     ground?: number | number[] | number[][];
   }
   /** A scene takes the transforms, outlines, crop, layers, pivot and wrap; what starts from or labels a drawing is for sprites and anims. */
-  interface PxSceneOpts extends Omit<PxAssetOpts, "base" | "frame" | "png" | "normals" | "area" | "key" | "palettize" | "shrink" | "slice" | "sockets" | "facing" | "height" | "twin" | "register" | "genre"> { w: number; h: number; bg?: PxColor; world?: PxWorld; /** a clock of its own: its functions read it (c.t, c.frame), what it stamps joins it */ frames?: number; fps?: number; /** how stamped anim loops combine: "lcm" (default), "longest" (wrap shorter anims over longest child), or "hold" (hold shorter anims on frame 0 after one play) */ loop?: "lcm" | "longest" | "hold"; /** false: check skips it (an HD render of a scene checked at its own size); { every: n } checks one frame in n (a long story) */ check?: boolean | { every: number }; /** rules on its placements, run by pxl check and fixed by --fix */ expect?: PxRule2d[];
+  interface PxSceneOpts extends Omit<PxAssetOpts, "base" | "frame" | "png" | "normals" | "area" | "key" | "delight" | "palettize" | "shrink" | "slice" | "sockets" | "facing" | "height" | "twin" | "register" | "genre"> { w: number; h: number; bg?: PxColor; world?: PxWorld; /** a clock of its own: its functions read it (c.t, c.frame), what it stamps joins it */ frames?: number; fps?: number; /** how stamped anim loops combine: "lcm" (default), "longest" (wrap shorter anims over longest child), or "hold" (hold shorter anims on frame 0 after one play) */ loop?: "lcm" | "longest" | "hold"; /** false: check skips it (an HD render of a scene checked at its own size); { every: n } checks one frame in n (a long story) */ check?: boolean | { every: number }; /** rules on its placements, run by pxl check and fixed by --fix */ expect?: PxRule2d[];
     /** px to an art pixel (w and h the picture's): mesh(), the 3D ops, meshSocket() and post() draw that many times as big */
     pixel?: number;
     /** the same scene k times as big under other names, not checked ({ name_hd: 4 }); post() runs only there */

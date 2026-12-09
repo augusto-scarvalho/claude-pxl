@@ -1981,7 +1981,7 @@ High-ROI ideas extracted from auditing 20 external 3D, pixel-art, motion, and ag
 - [x] **Wave 22 — Deterministic Animation, Motion & Flicker Gate in `pxl check` + `shot`** *(inspired by `enoch3712/spine-hero-skill`, `Sunghwan0112/spritecast`, `shapeshift-labs-ink-studio`)*:
   - **Motion gate (`pxl check --motion`)**: zero-LLM checks measuring **foot-sliding** during stance contact, **loop closure** delta (last frame → frame 0 centroid/bbox seam), **A→B→A pixel-boil/flicker** detector, and **8-direction head-size consistency** across compass families (`n..nw`).
   - **Auto 2× close-up inspection (`pxl shot --focus head,feet`)**: append 2× zoomed head/face, feet, torso, or center crops beneath contact sheets without manual `--at` math.
-  - *(Later/optional)* Timing-only `beats.json` extraction in `pxl study`.
+  - **Timing-only `beats.json` extraction (`pxl study --beats`)**: extracts per-frame motion energy, hold runs, centroid velocity, and anticipation/burst/peak/recovery beat labels into `<name>_beats.json` (or stdout JSON with `--no-out`).
 - [x] **Wave 22 — Pairwise 3D Assembly Contact Graph & Geometric Queries in `world3d`** *(inspired by `wrong-nebula/sculta`)*:
   - Classify nearby `world3d` part pairs in `pxl check` as `INTERSECTING`, `CONTACT`, `NEAR_GAP` (floating props a few cm off the floor/table), or `DISJOINT`, emitting **0 extra tokens on clean builds**.
   - Expose deterministic DSL queries `clearance(partA, partB)` (minimum 3D distance) and `section(part, z)` (horizontal cross-section area/bounds) for cleaner `expect3d` rules and collision-free placement.
@@ -2000,11 +2000,12 @@ High-ROI ideas extracted from auditing 20 external 3D, pixel-art, motion, and ag
   - **Accumulated ground marks (`groundMarks()`)**: deterministic, seekable persistent footprints, weapon drags, scorch marks (with hot fresh ember `img.emit`), splashes, and craters carried across loop frames in 2D scenes and HD-2D `perspective()` floors (`src/core/atmosphere.ts`).
   - **Looping ambient fauna (`critters()`)**: seamless integer-harmonic looping primitive (`"butterfly"`, `"bird"`, `"firefly"` with auto-`img.emit`, `"fish"`) matching `clouds()` and `plume()`.
   - **Parametric `timeOfDay(t)` lighting preset** (`0..1` or `"dawn" | "morning" | "noon" | "golden" | "dusk" | "twilight" | "night"`): returns coherent `{ light, light2d, sun, sky, fog, ambient, ambientColor, skyTop, skyHorizon, phase, night }` bundles ready for `mesh()`, `lighting()`, `relight()`, and `post()`.
-- [ ] **Multi-Axis Compare Metrics, Engine Exporters & Agent Workflow Polish** *(inspired by `gokayfem/image-to-sculpt`, `arjun988/blender-skills`, `neokrasav4ik/aibrush`, `OmniFabric`)*:
-  - **`pxl compare --metrics`**: report independent measurements (silhouette IoU, chamfer/outline distance, height/width band ratios, palette delta) instead of a single collapsed score; optional 3D build-step timelapse export.
-  - **Ultra-compact optional MCP server** *(inspired by `sculta`)*: expose 4–5 fused tools (`shot`, `describe`, `check`, `inspect`, `edit`) under ~1,000 schema tokens for MCP-first agents.
-  - **Sprite "delighting" heuristic on PNG import** *(principle from `OmniFabric`)*: optional flat-albedo normalization when importing shaded references before running `relight()` / `lighting()`.
-  - **Anti-metric-hacking art heuristics in `docs/agents.md`** *(inspired by `aibrush`)*: remind agents to prototype 2–3 variants on small fragments (`--at`) side by side before painting full scenes, treat metrics as confirmation rather than a substitute for visual critique, and list current flaws explicitly before finishing.
+- [x] **Wave 26 — Multi-Axis Compare Metrics, PNG Delighting, Timing Beats, Compact MCP Server & Agent Heuristics** *(inspired by `gokayfem/image-to-sculpt`, `arjun988/blender-skills`, `neokrasav4ik/aibrush`, `OmniFabric`, `sculta`)*:
+  - **`pxl compare --metrics`** (`src/core/compare-metrics.ts`): reports independent measurements (silhouette IoU, symmetric Chamfer mean/p95/max outline distance, 5-band vertical width ratios, and OKLab perceptual color/palette ΔE) instead of a single collapsed score.
+  - **Ultra-compact optional zero-dep MCP server (`pxl mcp`, `src/node/mcp.ts`)**: JSON-RPC 2.0 stdio server (Content-Length + NDJSON framing) exposing 5 fused tools (`pxl_shot`, `pxl_describe`, `pxl_check`, `pxl_inspect`, `pxl_edit`) under ~800 schema tokens.
+  - **Sprite "delighting" heuristic on PNG import (`sprite(..., { png, delight: true | 0..1 })`, `src/core/delight.ts`)**: OKLab chromaticity-grouped flat-albedo normalization flattening baked directional/dome lighting within each material while preserving dark outlines, specular accents, and inter-material contrast before `relight()` / `lighting()`.
+  - **Timing-only beat extraction (`pxl study <clip> --beats`, `src/node/beats.ts`)**: extracts motion energy, hold runs, centroid deltas, and beat labels (`hold`/`anticipation`/`burst`/`peak`/`recovery`/`settle`) to `<name>_beats.json`.
+  - **Anti-metric-hacking art heuristics in `docs/agents.md`**: fragment-first `a+b+c` prototyping, visual-over-metric discipline, and explicit remaining-flaw listing before finishing.
 
 
 

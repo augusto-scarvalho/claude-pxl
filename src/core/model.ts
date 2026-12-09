@@ -146,6 +146,8 @@ export interface AssetOpts {
   key?: string;
   /** Snap the PNG's colors to the nearest keyed palette color; "rest": after the items, what they left off the palette. */
   palettize?: boolean | "rest";
+  /** With `png`: flatten baked directional lighting toward uniform flat albedo in OKLab (`true` = 0.75, or `0..1` strength) before relight()/lighting(). */
+  delight?: boolean | number;
   /**
    * Shrink the PNG by this whole factor: each n x n block becomes its most common opaque color
    * (ties: the first, scanning the block column by column), or transparent when fewer than half

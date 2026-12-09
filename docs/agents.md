@@ -200,9 +200,20 @@ it:
    size, was as right, and took longer.
 5. **Check, then build.** `pxl check art.px.js` before handing over: the agent fixes each warning or
    says why it's meant. `pxl build art.px.js` writes the files.
+6. **Avoid metric hacking; iterate small fragments side by side.** Before painting a large scene or
+   full turnaround, prototype 2–3 silhouette/shading variants on small fragments or tight `--at` crops
+   side by side (`pxl shot art.px.js a+b+c`). Treat deterministic outputs (`pxl check`, `--motion`,
+   `pxl compare --metrics`) as confirmation rather than a substitute for actually viewing the rendered
+   PNG/GIF — never optimize a metric at the expense of readability. Before declaring a piece finished,
+   explicitly list any remaining visual flaws noticed in the latest shot so the user can approve or
+   request one final pass.
 
 Commands run on one of pxl's examples write an `out/` next to it, so the agent gives them
 `--out <scratch dir>` to keep the skill's folder clean.
+
+For MCP-first agent hosts (Claude Desktop, Cursor, custom MCP orchestrators), `pxl mcp` starts a
+zero-dependency JSON-RPC 2.0 stdio server exposing 5 fused tools (`pxl_shot`, `pxl_describe`,
+`pxl_check`, `pxl_inspect`, `pxl_edit`) under ~800 schema tokens.
 
 To watch it work, ask the agent to start `pxl serve art.px.js` in the background and give you the
 URL: the viewer replays each save op by op. An HD scene's long loop plays as each frame is built

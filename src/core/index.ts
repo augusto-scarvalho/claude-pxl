@@ -16,6 +16,8 @@ export * from "./motion-check.ts";
 export * from "./model3d-render.ts";
 export * from "./atmosphere.ts";
 export * from "./bvh.ts";
+export * from "./compare-metrics.ts";
+export * from "./delight.ts";
 export * from "./light.ts";
 export * from "./glow.ts";
 export * from "./normals.ts";

@@ -36,6 +36,9 @@ import { libCard, libDraft, libList } from "./lib.ts";
 import { listProject, listText } from "./list.ts";
 import { readMedia } from "./media.ts";
 import { study } from "../core/study.ts";
+import { computeCompareMetrics, formatCompareMetrics } from "../core/compare-metrics.ts";
+import { extractBeats, formatBeatsSummary } from "./beats.ts";
+import { startMcpServer } from "./mcp.ts";
 import { profileReport, profiled } from "./profile.ts";
 import { enableGpu, enableGpuFromEnv, gpuStats, isGpuActive, listGpuAdapters, recommendGpu } from "./gpu.ts";
 
@@ -235,16 +238,18 @@ const USAGE = `pxl — pixel-art DSL
       asset (a rig: each of its parts) to <out>/_blind/<n>.png, shuffled and unnamed, and the
       labels to key.json. Show only the images to the reader, ask which way each one faces (right,
       left, front = toward us, back), save the answers as {"1": "right", ...}; --check compares.
-  pxl compare <art.px.js> <name> <other name | other.px.js:name | ref.png> [--shrink N] [--offset x,y] [--anchor] [--pixels] [--at x,y,w,h] [--frame N]
-  pxl compare <picture or clip> [<other picture or clip>] [--frame N] [--shrink N] [--offset x,y] [--anchor] [--pixels] [--at x,y,w,h]
+  pxl compare <art.px.js> <name> <other name | other.px.js:name | ref.png> [--shrink N] [--offset x,y] [--anchor] [--pixels] [--metrics] [--at x,y,w,h] [--frame N]
+  pxl compare <picture or clip> [<other picture or clip>] [--frame N] [--shrink N] [--offset x,y] [--anchor] [--pixels] [--metrics] [--at x,y,w,h]
       Silhouette check: each row's opaque extents in the asset and in a reference (a PNG shrunk by N
       first, or another asset: a new head against an approved one), placed at x,y (or aligned by pivot with --anchor,
       automatic when comparing two pivoted assets of different sizes), and how many px
       wider the asset is on each side. A picture alone: its own rows' extents and widths (an upscale
       read at 1x), the rows to draw a figure to; two pictures compare against each other. --pixels
       prints a pixel-by-pixel color diff (changed count, bbox, LEFT | RIGHT | DIFF and color hex legend;
-      --at x,y,w,h crops the diff window).
-  pxl study <picture | gif | video | folder | model.glb | model.obj | model.stl | file.blend> [--at x,y,w,h] [--from S] [--seconds S] [--fps N] [--colors N] [--to WxH] [--px N] [--up z|y] [--yaw N] [--bg #hex] [--out DIR | --no-out]
+      --at x,y,w,h crops the diff window). --metrics reports independent multi-axis measurements
+      (silhouette IoU, symmetric Chamfer outline distance, 5-band vertical width ratios, and OKLab
+      perceptual color/palette delta) instead of a single collapsed score.
+  pxl study <picture | gif | video | folder | model.glb | model.obj | model.stl | file.blend> [--at x,y,w,h] [--from S] [--seconds S] [--fps N] [--colors N] [--to WxH] [--px N] [--up z|y] [--yaw N] [--bg #hex] [--beats] [--out DIR | --no-out]
       Learn from finished art or a reference: what it is made of and what to use in pxl to make the
       same. Pixel art (an upscale found by its grid, blurred or not; --px 1 forces 1x native pixel art,
       or --px N when the size it finds is wrong, as on a blurred copy read at half its pixel) is read at 1x: its palette and ramps
@@ -271,7 +276,12 @@ const USAGE = `pxl — pixel-art DSL
       in the region reads best). A folder of PNG frames is read as an animation in natural filename order
       (--fps N). A 3D model (.stl, .glb, .obj, .blend) prints geometry/watertight/symmetry stats, a 10-band
       height silhouette profile, suggested pixel-art sizes, and writes a multi-angle turnaround sheet (--up z|y).
-      PNG and GIF are read by pxl; JPEG, WebP and video through ffmpeg if on PATH.
+      PNG and GIF are read by pxl; JPEG, WebP and video through ffmpeg if on PATH. --beats extracts
+      timing-only frame energy, hold runs, centroid velocity, and anticipation/burst/peak/recovery beat
+      labels into <name>_beats.json (or stdout JSON with --no-out) without full visual study.
+  pxl mcp
+      Start the zero-dependency JSON-RPC 2.0 MCP server over stdio exposing 5 compact fused tools
+      (pxl_shot, pxl_describe, pxl_check, pxl_inspect, pxl_edit) under ~800 schema tokens.
 
 Art files may be .js or .ts. Default out dir: <art file dir>/out. A build that took long (a 3D figure's
 frame) is kept on disk and read back by a later command making the same build; --no-cache (any command)
@@ -324,6 +334,8 @@ interface Args {
   anchor?: boolean;
   parts?: boolean;
   pixels?: boolean;
+  metrics?: boolean;
+  beats?: boolean;
   own?: boolean;
   quiet?: boolean;
   cols?: number;
@@ -435,6 +447,8 @@ function parse(argv: string[]): Args {
     else if (v === "--anchor") a.anchor = true;
     else if (v === "--parts") a.parts = true;
     else if (v === "--pixels") a.pixels = true;
+    else if (v === "--metrics") a.metrics = true;
+    else if (v === "--beats") a.beats = true;
     else if (v === "--own") a.own = true;
     else if (v === "--quiet" || v === "-q") a.quiet = true;
     else if (v === "--cols") {
@@ -544,8 +558,11 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (a.cmd === "help") {
     // the reference looked up, not read: an index, or what it says about one name
-    console.log(help(a.file, { all: a.all, usage: USAGE }) + (a.file ? "" : "\n\nCommands: pxl build | serve | ascii | list | steps | describe | inspect | edit | check | shot | compare | blind | study | lib | help (pxl --help for their options)"));
+    console.log(help(a.file, { all: a.all, usage: USAGE }) + (a.file ? "" : "\n\nCommands: pxl build | serve | ascii | list | steps | describe | inspect | edit | check | shot | compare | blind | study | mcp | lib | help (pxl --help for their options)"));
     return 0;
+  }
+  if (a.cmd === "mcp") {
+    return await startMcpServer();
   }
   if (a.cmd === "lib") {
     // no art file: the library's own
@@ -638,6 +655,17 @@ export async function main(argv: string[]): Promise<number> {
         }
         const m = readMedia(file, { at: a.at, from: a.from, seconds: a.seconds, fps: a.fps, px: a.px });
         const name = basename(file).replace(/\.[^.]+$/, "").replace(/[^\w.-]+/g, "_");
+        if (a.beats) {
+          const beats = extractBeats(name, m.frames, m.ms);
+          if (a.out === false) { console.log(JSON.stringify(beats, null, 2)); return 0; }
+          const dir = join(a.out ?? join(dirname(file), "out"), "_study");
+          mkdirSync(dir, { recursive: true });
+          const beatsPath = join(dir, `${name}_beats.json`);
+          writeFileSync(beatsPath, JSON.stringify(beats, null, 2) + "\n");
+          for (const l of formatBeatsSummary(beats)) console.log(l);
+          console.log(`\nFILES\n  ${beatsPath}: timing-only frame energy, holds, and beat labels`);
+          return 0;
+        }
         const r = study({ name, frames: m.frames, ms: m.ms, kind: m.kind, drawnAt: m.drawnAt }, { colors: a.colors, to: a.to, px: a.px, region: a.at ? [a.at[0], a.at[1]] : undefined });
         // --no-out: the text only, no files written
         if (a.out === false) { for (const l of r.text) console.log(l); return 0; }
@@ -1329,11 +1357,13 @@ export async function main(argv: string[]): Promise<number> {
           }
           const { ox, oy, note } = alignOffset(left, right);
           console.log(`${basename(file)} (${left.w}x${left.h}) against ${refRaw} (${right.w}x${right.h}${a.shrink ? `, shrunk ${a.shrink}x` : ""}${note})`);
-          console.log(a.pixels ? comparePixels(left, right, { ox, oy, at }) : compareSilhouettes(left, right, ox, oy));
+          if (a.metrics) console.log(formatCompareMetrics(computeCompareMetrics(left, right, ox, oy)));
+          if (a.pixels) console.log(comparePixels(left, right, { ox, oy, at }));
+          else if (!a.metrics) console.log(compareSilhouettes(left, right, ox, oy));
           return 0;
         }
         const [name, refRaw] = a.rest;
-        if (!name || !refRaw) throw new PxError("compare needs an asset and what to hold it against: pxl compare <file> <name> <other name | other.px.js:name | ref.png> [--shrink N] [--offset x,y] [--anchor] [--pixels] [--at x,y,w,h] [--frame N]");
+        if (!name || !refRaw) throw new PxError("compare needs an asset and what to hold it against: pxl compare <file> <name> <other name | other.px.js:name | ref.png> [--shrink N] [--offset x,y] [--anchor] [--pixels] [--metrics] [--at x,y,w,h] [--frame N]");
         const ref = normWinSpec(refRaw);
         const p = loadProject(file);
         const img = a.frame !== undefined ? p.image(name, 0, frameTime(p, name, a.frame)) : p.image(name);
@@ -1346,11 +1376,12 @@ export async function main(argv: string[]): Promise<number> {
         if (a.shrink !== undefined) r = r.shrink(a.shrink);
         const { ox, oy, note } = alignOffset(img, r);
         console.log(`${name} (${img.w}x${img.h}${a.frame !== undefined ? `, frame ${a.frame}` : ""}) against ${refRaw} (${r.w}x${r.h}${a.shrink ? `, shrunk ${a.shrink}x` : ""}${note})`);
+        if (a.metrics) console.log(formatCompareMetrics(computeCompareMetrics(img, r, ox, oy)));
         if (a.pixels) {
           const pal = p.assets.get(name)?.pal ?? p.pal, swap: Record<string, unknown> = {};
           for (let d = p.assets.get(name), i = 0; d && i < 8; d = typeof d.opts.base === "string" ? p.assets.get(d.opts.base) ?? p.assets.get((d.ns ?? "") + d.opts.base) : undefined, i++) Object.assign(swap, d.opts.swap, swap);
           console.log(comparePixels(img, r, { ox, oy, at, pal, swap }));
-        } else console.log(compareSilhouettes(img, r, ox, oy));
+        } else if (!a.metrics) console.log(compareSilhouettes(img, r, ox, oy));
         return 0;
       }
       case "blind": {
@@ -1413,7 +1444,7 @@ export async function main(argv: string[]): Promise<number> {
         return await new Promise<number>(() => {});
       }
       default: {
-        const CMDS = ["build", "serve", "ascii", "list", "steps", "describe", "inspect", "edit", "check", "shot", "compare", "blind", "study", "blender", "lib", "help"];
+        const CMDS = ["build", "serve", "ascii", "list", "steps", "describe", "inspect", "edit", "check", "shot", "compare", "blind", "study", "mcp", "blender", "lib", "help"];
         const hint = a.cmd === "render" ? " (did you mean 'build' or 'shot'?)" : didYouMean(a.cmd, CMDS);
         console.error(`unknown command '${a.cmd}'${hint}\n\n${USAGE}`);
         return 2;
