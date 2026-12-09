@@ -86,8 +86,8 @@ const USAGE = `pxl — pixel-art DSL
       and in pxl, the slowest files written (bytes and ms), and the traced fields marched again at every build, not kept: a function in them
       not pure(). --world: a scene with a camera as its whole world, the camera's box on it (a
       magenta line) each frame.
-  pxl serve <art.px.js> [--port 4321] [--host 127.0.0.1] [--out DIR | --no-out] [--no-preview] [--gpu] [--gpu-adapter NAME]
-      Live viewer: rebuilds on save and replays each asset's painting steps (--host 0.0.0.0 listens on LAN; with --gpu, keeps GPU context warm across reloads).
+  pxl serve <art.px.js | folder> [--port 4321] [--host 127.0.0.1] [--out DIR | --no-out] [--no-preview] [--gpu] [--gpu-adapter NAME]
+      Live viewer: rebuilds on save, replays painting steps, and supports Annotate Mode (painted marks & pixel pins saved to _feedback/). A folder serves every *.px.js in it (skipping included files) with a live gallery (--host 0.0.0.0 for LAN; --gpu keeps GPU warm across reloads).
   pxl ascii <art.px.js> <name...> [--frame N] [--trim] [--anchor] [--parts] [--at x,y,w,h]
       Print one or more assets as palette keys with x/y rulers (multiple names separated by === name ===; anims: every frame; --frame N: that one); a color
       the palette hasn't (a swap's) as the key the swap gave it, else a free one, said under the grid.
@@ -1383,7 +1383,8 @@ export async function main(argv: string[]): Promise<number> {
         return 0;
       }
       case "serve": {
-        const s = await serve(file, { port: a.port, host: a.host, out: a.out === false ? false : outDir, preview: a.preview });
+        const serveOut = a.out === false ? false : typeof a.out === "string" ? outDir : undefined;
+        const s = await serve(file, { port: a.port, host: a.host, out: serveOut, preview: a.preview });
         const gpuNote = isGpuActive() ? `; GPU: ${gpuStats.adapter} (${gpuStats.backend}), warm across reloads` : "";
         console.log(`pxl live viewer: ${s.url}  (watching ${file}${gpuNote}; Ctrl+C to stop)`);
         return await new Promise<number>(() => {});

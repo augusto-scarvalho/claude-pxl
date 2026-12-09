@@ -1348,9 +1348,12 @@ layers), come out as one layer, and the build line says why. One way only: pxl n
 back, and the next `--aseprite` build writes over it, so copy it out of `out/` before editing.
 (`build` and `serve` without the flag leave it alone.)
 
-`serve` opens a live viewer that rebuilds on save, follows the asset you edited and replays its
-painting steps (each top-level op, layer and post-processing step, with its file:line). Pass
-`--host 0.0.0.0` to listen on the local network (default `127.0.0.1`). It also
+`serve` opens a live viewer (`pxl serve <art.px.js | folder>`) that rebuilds on save, follows the asset you edited and replays its
+painting steps (each top-level op, layer and post-processing step, with its file:line). Given a
+folder instead of a file, it discovers every `*.px.js` / `*.px.ts` in it, isolates errors per file,
+automatically skips files that are only `include()`d by another file in the folder, disambiguates
+duplicate asset names as `<stem>:<name>`, and provides a `gallery` grid playing all anims at once
+(keeping `--gpu` warm across reloads). Pass `--host 0.0.0.0` to listen on the local network (default `127.0.0.1`). It also
 writes the same outputs as `build`, except a long loop's (frames x width x height past 16 million:
 a 1920x1080 scene of more than 8 frames): the page fetches its frames one at a time as it plays them,
 each built when asked (a second or two an HD frame), so it plays at that pace; `pxl build --only`
@@ -1358,6 +1361,17 @@ writes it. For anims, "onion" holds the animation on one frame with the
 previous frame tinted red and the next tinted blue underneath; `,` and `.` step frames. A file that
 exports `.glb` or `.ply` (`export3d`) gets a "3D" link: `/3d` shows them to turn round, a moving
 `.glb` playing (three.js from a CDN: the one part of pxl that needs the network).
+
+### Feedback from the viewer
+
+In `pxl serve`, press `a` (or click `annotate`) to paint pixel markup or palette-color strokes over
+any asset/frame and drop numbered pins `(x, y)` with notes. Submitting posts to `POST /api/feedback`
+and writes four files under `<out>/_feedback/`:
+
+- `<slug>.json`: asset name, source file, frame, size, comment, painted pixels grouped by `palette`
+  key or `markup` color with bounding boxes, and every numbered note enriched with `under: { hex, key, part?, step?, loc? }` (3D part name from `surface()`/`world3d` and the last painting step + `file:line` via `mapPixel`).
+- `<slug>.annotated.png`: upscaled reference view with the painted marks and numbered pins composited on top (handy to inspect directly with `read_file`).
+- `<slug>.marks.png` and `<slug>.current.png`: native 1:1 transparent markup overlay and clean frame snapshot.
 
 ## Node API
 

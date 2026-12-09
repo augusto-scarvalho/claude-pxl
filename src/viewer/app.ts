@@ -1,8 +1,8 @@
 // pxl live viewer. Served type-stripped as /app.js; no imports, no build step.
 
 interface ErrInfo { message: string; loc?: string }
-interface AssetInfo { name: string; kind: string; part: boolean; w?: number; h?: number; hash?: string; steps?: number; changed: boolean; edited: boolean; error?: ErrInfo }
-interface State { version: number; file: string; time: string; ms: number; error?: ErrInfo; assets: AssetInfo[]; sheets: string[]; models: string[]; errors: ErrInfo[] }
+interface AssetInfo { name: string; file?: string; dup?: boolean; kind: string; part: boolean; w?: number; h?: number; hash?: string; steps?: number; changed: boolean; edited: boolean; error?: ErrInfo }
+interface State { version: number; file: string; folder?: boolean; time: string; ms: number; error?: ErrInfo; assets: AssetInfo[]; sheets: string[]; models: string[]; gpu?: string; canFeedback?: boolean; errors: ErrInfo[] }
 /** A painting step: the pixels it changed, all of them (the first), or, a big one, the picture after it as a PNG. */
 interface FrameJ { label: string; loc?: string; w: number; h: number; full?: string; changes?: string; png?: string }
 /** image and anim.images are PNGs in base64; a long loop's frames come from /api/frame as the page plays them. */
@@ -32,6 +32,58 @@ let checker: CanvasPattern | undefined;
 let held: Pic | undefined;
 /** The asset whose frame is being fetched (one at a time: the server builds each when asked). */
 let loading: Loaded | undefined;
+
+// ---------------------------------------------------------------- annotate & gallery state
+interface AnnNote { x: number; y: number; text: string }
+interface AnnData { w: number; h: number; marks: Uint32Array; notes: AnnNote[]; history: Uint32Array[]; palHexes: Set<string> }
+const MARKUP_COLORS = ["#ff3366", "#33e6ff", "#ffee33", "#55ff66"];
+let annotating = false;
+let galleryMode = false;
+let annTool: "brush" | "note" | "erase" = "brush";
+let brushHex = MARKUP_COLORS[0];
+let brushIsPal = false;
+const annStore = new Map<string, AnnData>();
+function annFor(a: Loaded): AnnData {
+  let d = annStore.get(a.j.name);
+  if (!d || d.w !== a.j.w || d.h !== a.j.h) {
+    d = { w: a.j.w, h: a.j.h, marks: new Uint32Array(a.j.w * a.j.h), notes: [], history: [], palHexes: new Set() };
+    annStore.set(a.j.name, d);
+  }
+  return d;
+}
+function hexToU32(h: string): number {
+  return parseInt(h.slice(1).padEnd(8, "f"), 16) >>> 0;
+}
+function screenToPx(clientX: number, clientY: number, pic: Pic): { x: number; y: number } | undefined {
+  const r = stage.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const W = view.width, H = view.height;
+  const fit = Math.max(1, Math.min(48, Math.floor(Math.min((W - 40) / pic.w, (H - 40) / pic.h))));
+  const z = zoom || fit;
+  const ox = Math.floor((W - pic.w * z) / 2 + pan.x * dpr), oy = Math.floor((H - pic.h * z) / 2 + pan.y * dpr);
+  const x = Math.floor(((clientX - r.left) * dpr - ox) / z);
+  const y = Math.floor(((clientY - r.top) * dpr - oy) / z);
+  if (x < 0 || y < 0 || x >= pic.w || y >= pic.h) return undefined;
+  return { x, y };
+}
+function stampBrush(d: AnnData, x: number, y: number, col: number, sz: number): void {
+  const r0 = -Math.floor((sz - 1) / 2), r1 = r0 + sz;
+  for (let dy = r0; dy < r1; dy++) {
+    for (let dx = r0; dx < r1; dx++) {
+      const px = x + dx, py = y + dy;
+      if (px >= 0 && py >= 0 && px < d.w && py < d.h) d.marks[py * d.w + px] = col;
+    }
+  }
+}
+async function marksToPngB64(d: AnnData): Promise<string> {
+  const off = new OffscreenCanvas(d.w, d.h);
+  off.getContext("2d")!.putImageData(toImageData({ w: d.w, h: d.h, data: d.marks }), 0, 0);
+  const blob = await off.convertToBlob({ type: "image/png" });
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
 
 // ---------------------------------------------------------------- decoding
 
@@ -181,12 +233,15 @@ function renderList(): void {
   const q = ($<HTMLInputElement>("filter")).value.trim().toLowerCase();
   box.innerHTML = "";
   if (!state) return;
-  const groups: [string, AssetInfo[]][] = [
-    ["scenes", state.assets.filter((a) => a.kind === "scene")],
-    ["anims", state.assets.filter((a) => a.kind === "anim" && !a.part)],
-    ["sprites", state.assets.filter((a) => a.kind === "sprite" && !a.part)],
-    ["parts", state.assets.filter((a) => a.part)],
-  ];
+  const cur = state;
+  const groups: [string, AssetInfo[]][] = cur.folder
+    ? [...new Map(cur.assets.map((a) => [a.file ?? "", cur.assets.filter((x) => (x.file ?? "") === (a.file ?? ""))]))]
+    : [
+        ["scenes", cur.assets.filter((a) => a.kind === "scene")],
+        ["anims", cur.assets.filter((a) => a.kind === "anim" && !a.part)],
+        ["sprites", cur.assets.filter((a) => a.kind === "sprite" && !a.part)],
+        ["parts", cur.assets.filter((a) => a.part)],
+      ];
   for (const [title, list] of groups) {
     const shown = list.filter((a) => !q || a.name.toLowerCase().includes(q));
     if (!shown.length) continue;
@@ -229,10 +284,11 @@ async function paintThumb(cv: HTMLCanvasElement, a: AssetInfo): Promise<void> {
   }
   const c = cv.getContext("2d")!;
   c.imageSmoothingEnabled = false;
-  const s = Math.min(32 / pic.w, 32 / pic.h);
+  const cw = cv.width, ch = cv.height;
+  const s = Math.min(cw / pic.w, ch / pic.h);
   const w = pic.w * s, h = pic.h * s;
-  c.clearRect(0, 0, 32, 32);
-  c.drawImage(canvasOf(pic), (32 - w) / 2, (32 - h) / 2, w, h);
+  c.clearRect(0, 0, cw, ch);
+  c.drawImage(canvasOf(pic), (cw - w) / 2, (ch - h) / 2, w, h);
 }
 
 // ---------------------------------------------------------------- steps panel
@@ -263,8 +319,74 @@ function renderPalette(): void {
     const s = document.createElement("span");
     s.style.background = v;
     s.textContent = k;
-    s.title = `${k} ${v}`;
+    s.title = `${k} ${v} (click in annotate mode to paint with this color)`;
+    if (annotating && brushIsPal && brushHex.toLowerCase() === v.slice(0, 7).toLowerCase()) s.classList.add("pick");
+    s.onclick = () => {
+      if (!annotating) setAnnotate(true);
+      brushHex = v.slice(0, 7);
+      brushIsPal = true;
+      setAnnTool("brush");
+      renderMarkupSwatches();
+      renderPalette();
+    };
     box.append(s);
+  }
+}
+
+function renderMarkupSwatches(): void {
+  const box = $("mswatches");
+  box.innerHTML = "";
+  for (const hexC of MARKUP_COLORS) {
+    const b = document.createElement("button");
+    b.className = "swbtn" + (!brushIsPal && brushHex === hexC ? " on" : "");
+    b.style.background = hexC;
+    b.title = `markup ${hexC}`;
+    b.onclick = () => { brushHex = hexC; brushIsPal = false; setAnnTool("brush"); renderMarkupSwatches(); renderPalette(); };
+    box.append(b);
+  }
+}
+function setAnnTool(t: "brush" | "note" | "erase"): void {
+  annTool = t;
+  $("tbrush").classList.toggle("on", t === "brush");
+  $("tnote").classList.toggle("on", t === "note");
+  $("terase").classList.toggle("on", t === "erase");
+}
+function setAnnotate(on: boolean): void {
+  annotating = on;
+  if (on) {
+    if (galleryMode) setGallery(false);
+    play(false);
+    if (cur) setStep(cur.frames.length - 1);
+  }
+  $("anntog").classList.toggle("on", on);
+  $("annbar").classList.toggle("on", on);
+  renderMarkupSwatches();
+  renderPalette();
+  draw();
+}
+function setGallery(on: boolean): void {
+  galleryMode = on;
+  if (on && annotating) setAnnotate(false);
+  $("galtog").classList.toggle("on", on);
+  $("gallery").classList.toggle("on", on);
+  if (on) renderGallery();
+}
+function renderGallery(): void {
+  const gal = $("gallery");
+  gal.innerHTML = "";
+  if (!state) return;
+  const shown = state.assets.filter((a) => !a.part && !a.error);
+  for (const a of shown) {
+    const card = document.createElement("div");
+    card.className = "gcard";
+    const cv = document.createElement("canvas");
+    cv.width = 128; cv.height = 128;
+    const nm = document.createElement("div"); nm.className = "gnm"; nm.textContent = a.name;
+    const sub = document.createElement("div"); sub.className = "gsub"; sub.textContent = `${a.file ? a.file + " · " : ""}${a.w}×${a.h}`;
+    card.append(cv, nm, sub);
+    card.onclick = () => { setGallery(false); select(a.name); };
+    gal.append(card);
+    paintThumb(cv, a);
   }
 }
 
@@ -299,8 +421,10 @@ function draw(): void {
   showError();
   if (!cur) { $("hud").textContent = ""; return; }
 
-  // (a frame of a long loop not fetched yet: the last one shown stays)
-  const pic = onFrames() ? (held = cur.anim[animAt].pic ?? held ?? cur.final) : picAt(cur, step);
+  // Annotate mode always shows the finished frame (so painted marks align 1:1 with pixels)
+  const pic = annotating
+    ? (cur.anim.length > 1 ? cur.anim[animAt]?.pic ?? cur.final : cur.final)
+    : onFrames() ? (held = cur.anim[animAt].pic ?? held ?? cur.final) : picAt(cur, step);
   const fit = Math.max(1, Math.min(48, Math.floor(Math.min((W - 40) / pic.w, (H - 40) / pic.h))));
   const z = zoom || fit;
   const ox = Math.floor((W - pic.w * z) / 2 + pan.x * dpr), oy = Math.floor((H - pic.h * z) / 2 + pan.y * dpr);
@@ -355,8 +479,26 @@ function draw(): void {
     g.strokeRect(ox + x0 * z - 1.5, oy + y0 * z - 1.5, (x1 - x0 + 1) * z + 3, (y1 - y0 + 1) * z + 3);
   }
 
+  // Overlay painted marks and numbered pins in Annotate Mode
+  if (annotating) {
+    const d = annFor(cur);
+    const mOff = new OffscreenCanvas(d.w, d.h);
+    mOff.getContext("2d")!.putImageData(toImageData({ w: d.w, h: d.h, data: d.marks }), 0, 0);
+    g.globalAlpha = 0.78;
+    g.drawImage(mOff, ox, oy, pic.w * z, pic.h * z);
+    g.globalAlpha = 1;
+    d.notes.forEach((n, idx) => {
+      const px = ox + (n.x + 0.5) * z, py = oy + (n.y + 0.5) * z;
+      g.fillStyle = "#ff4466"; g.strokeStyle = "#120e18"; g.lineWidth = Math.max(1.5, dpr);
+      g.beginPath(); g.arc(px, py - Math.max(10, 10 * dpr), Math.max(8, 8 * dpr), 0, Math.PI * 2); g.fill(); g.stroke();
+      g.fillStyle = "#fff"; g.font = `700 ${Math.max(10, 10 * dpr)}px monospace`; g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillText(String(idx + 1), px, py - Math.max(10, 10 * dpr));
+    });
+  }
+
   $("hud").textContent = `${cur.j.kind} ${cur.j.name} · ${pic.w}×${pic.h} · ${z}×${zoom ? "" : " (fit)"}` +
-    (cur.anim.length ? ` · frame ${onFrames() ? animAt : 0}/${cur.anim.length - 1}${onion() ? " (onion: , . step)" : ""}${loading === cur ? " · building a frame…" : ""}` : "");
+    (annotating ? ` · ANNOTATE (${annTool}, shift-drag pan)` : "") +
+    (cur.anim.length ? ` · frame ${onFrames() || annotating ? animAt : 0}/${cur.anim.length - 1}${onion() ? " (onion: , . step)" : ""}${loading === cur ? " · building a frame…" : ""}` : "");
   inspect(pic, ox, oy, z, dpr);
 }
 
@@ -486,8 +628,13 @@ function onBuild(s: State): void {
   st.textContent = bad ? `${bad} error${bad > 1 ? "s" : ""}` : "ok";
   st.className = "pill " + (bad ? "bad" : "ok");
   $("buildinfo").textContent = `v${s.version} · ${s.ms}ms · ${s.time}`;
+  const gi = $("gpuinfo");
+  gi.hidden = !s.gpu;
+  if (s.gpu) gi.textContent = `GPU: ${s.gpu}`;
   $("three").hidden = !s.models?.length;
+  $("galtog").hidden = !s.folder;
   renderList();
+  if (galleryMode) renderGallery();
 
   const follow = ($<HTMLInputElement>("follow")).checked;
   const changed = s.assets.filter((a) => a.changed);
@@ -534,14 +681,94 @@ stage.addEventListener("wheel", (e) => {
   draw();
 }, { passive: false });
 let drag: { x: number; y: number; px: number; py: number } | undefined;
-stage.addEventListener("mousedown", (e) => { drag = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y }; });
-window.addEventListener("mouseup", () => { drag = undefined; });
+let painting: { erase: boolean } | undefined;
+stage.addEventListener("contextmenu", (e) => { if (annotating) e.preventDefault(); });
+stage.addEventListener("mousedown", (e) => {
+  if (annotating && cur && !e.shiftKey && e.button !== 1) {
+    const pic = cur.anim.length > 1 ? cur.anim[animAt]?.pic ?? cur.final : cur.final;
+    const pt = screenToPx(e.clientX, e.clientY, pic);
+    if (!pt) return;
+    const d = annFor(cur);
+    if (annTool === "note" && e.button === 0) {
+      const text = window.prompt(`Note at (${pt.x}, ${pt.y}):`, "");
+      if (text && text.trim()) {
+        d.notes.push({ x: pt.x, y: pt.y, text: text.trim() });
+        draw();
+      }
+      return;
+    }
+    const erase = annTool === "erase" || e.button === 2;
+    d.history.push(d.marks.slice());
+    if (d.history.length > 30) d.history.shift();
+    painting = { erase };
+    if (!erase && brushIsPal) d.palHexes.add(brushHex.toLowerCase());
+    stampBrush(d, pt.x, pt.y, erase ? 0 : hexToU32(brushHex), Number(($<HTMLSelectElement>("bsize")).value));
+    draw();
+    return;
+  }
+  drag = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
+});
+window.addEventListener("mouseup", () => { drag = undefined; painting = undefined; });
 stage.addEventListener("mousemove", (e) => {
   const r = stage.getBoundingClientRect();
   hover = { x: e.clientX - r.left, y: e.clientY - r.top };
-  if (drag) pan = { x: drag.px + e.clientX - drag.x, y: drag.py + e.clientY - drag.y };
+  if (painting && cur) {
+    const pic = cur.anim.length > 1 ? cur.anim[animAt]?.pic ?? cur.final : cur.final;
+    const pt = screenToPx(e.clientX, e.clientY, pic);
+    if (pt) {
+      const d = annFor(cur);
+      stampBrush(d, pt.x, pt.y, painting.erase ? 0 : hexToU32(brushHex), Number(($<HTMLSelectElement>("bsize")).value));
+    }
+  } else if (drag) {
+    pan = { x: drag.px + e.clientX - drag.x, y: drag.py + e.clientY - drag.y };
+  }
   draw();
 });
+$("anntog").onclick = () => setAnnotate(!annotating);
+$("galtog").onclick = () => setGallery(!galleryMode);
+$("tbrush").onclick = () => setAnnTool("brush");
+$("tnote").onclick = () => setAnnTool("note");
+$("terase").onclick = () => setAnnTool("erase");
+$("annundo").onclick = () => {
+  if (!cur) return;
+  const d = annFor(cur);
+  const prev = d.history.pop();
+  if (prev) { d.marks = prev; draw(); }
+  else if (d.notes.length) { d.notes.pop(); draw(); }
+};
+$("annclear").onclick = () => {
+  if (!cur) return;
+  const d = annFor(cur);
+  d.marks.fill(0); d.notes.length = 0; d.history.length = 0; d.palHexes.clear();
+  $("annstatus").textContent = "";
+  draw();
+};
+$("annsend").onclick = async () => {
+  if (!cur) return;
+  const d = annFor(cur);
+  const st = $("annstatus");
+  st.style.color = "var(--accent)";
+  st.textContent = "saving…";
+  try {
+    const marksPng = await marksToPngB64(d);
+    const body = {
+      asset: cur.j.name,
+      frame: cur.anim.length > 1 ? animAt : 0,
+      comment: ($<HTMLInputElement>("anncomment")).value,
+      notes: d.notes,
+      marksPng,
+      paletteHexes: [...d.palHexes],
+    };
+    const r = await fetch("/api/feedback", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const j = (await r.json()) as { ok?: boolean; error?: string; slug?: string; noteCount?: number; paintCount?: number };
+    if (!r.ok || !j.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
+    st.style.color = "var(--ok)";
+    st.textContent = `saved _feedback/${j.slug}.json (${j.noteCount} notes, ${j.paintCount} px)`;
+  } catch (err) {
+    st.style.color = "var(--bad)";
+    st.textContent = err instanceof Error ? err.message : String(err);
+  }
+};
 stage.addEventListener("mouseleave", () => { hover = undefined; draw(); });
 window.addEventListener("resize", draw);
 window.addEventListener("keydown", (e) => {
@@ -559,6 +786,7 @@ window.addEventListener("keydown", (e) => {
     draw();
     pump();
   }
+  else if (e.key === "a") { setAnnotate(!annotating); }
   else if (e.key === "g") { const t = $<HTMLInputElement>("gridtog"); t.checked = !t.checked; draw(); }
   else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
     e.preventDefault();

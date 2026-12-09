@@ -1,5 +1,6 @@
-// Live viewer server: watch art files, rebuild with traces, push updates over SSE.
-import { existsSync, readFileSync, unwatchFile, watchFile } from "node:fs";
+// Live viewer server: watch art files (or a whole folder of *.px.js), rebuild with traces, push
+// updates over SSE, and accept visual annotations/pins via POST /api/feedback.
+import { existsSync, readdirSync, readFileSync, statSync, unwatchFile, watchFile } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
@@ -10,6 +11,7 @@ import { Img } from "../core/image.ts";
 import type { Frame } from "../core/trace.ts";
 import type { AssetDef } from "../core/model.ts";
 import type { Project } from "../core/project.ts";
+import { FeedbackError, type FeedbackInput, writeFeedback } from "./feedback.ts";
 import { loadProject } from "./load.ts";
 import { enableGpu, gpuStats, isGpuActive } from "./gpu.ts";
 import { writeOutputs, written } from "./output.ts";
@@ -29,12 +31,13 @@ const MAX_FRAMES = 600;
  * what it changed (a 1920x1080 scene's mesh(): 16.6 MB of changes, a PNG of 154 kB).
  */
 const BIG_STEP = 1 << 18;
+const MAX_FEEDBACK_BYTES = 16 << 20;
 
 export interface ServeOptions {
   port?: number;
   /** Listen interface (default `"127.0.0.1"`; pass `"0.0.0.0"` for LAN access). */
   host?: string;
-  /** Also write outputs (PNGs, previews) on every build; default `<file dir>/out`. false = off. */
+  /** Also write outputs (PNGs, previews) on every build; default `<file dir>/out` (or `<folder>/out`). false = off. */
   out?: string | false;
   preview?: boolean;
   /** Enable optional GPU acceleration (kept warm across live reloads); string selects an adapter filter. */
@@ -43,7 +46,12 @@ export interface ServeOptions {
 }
 
 interface AssetInfo {
+  /** Unique viewer ID: asset name, or `<stem>:<name>` when two files in a served folder define the same name. */
   name: string;
+  /** Source file basename when serving a folder. */
+  file?: string;
+  /** True when another file in the served folder defines the same asset name. */
+  dup?: boolean;
   kind: string;
   part: boolean;
   w?: number;
@@ -65,6 +73,7 @@ interface ErrInfo {
 interface State {
   version: number;
   file: string;
+  folder?: boolean;
   time: string;
   ms: number;
   error?: ErrInfo;
@@ -74,6 +83,8 @@ interface State {
   models: string[];
   /** Active GPU adapter kept warm across live reloads, when `--gpu` is enabled. */
   gpu?: string;
+  /** True when POST /api/feedback can write to `<out>/_feedback/`. */
+  canFeedback: boolean;
   errors: ErrInfo[];
 }
 
@@ -97,7 +108,7 @@ function b64(a: Uint32Array): string {
 /** The painting steps for the page: the pixels each changed, or, a big one, the picture after it (see BIG_STEP). */
 function stepsOut(steps: Frame[]) {
   const size = (f: Frame) => (f.full ?? f.changes)?.byteLength ?? 0, big = steps.some((f) => size(f) > BIG_STEP);
-  let pic: Uint32Array | undefined; // the picture after each step, kept when one is big
+  let pic: Uint32Array | undefined;
   return steps.map((f) => {
     if (big) {
       if (f.full) pic = f.full.slice();
@@ -119,16 +130,32 @@ function loopOf(p: Project, name: string, b: BuildOut): { n: number; long: boole
   return { n, long: n * b.img.w * b.img.h > LONG };
 }
 
-export function serve(file: string, opts: ServeOptions = {}): Promise<{ url: string; close: () => void }> {
-  const abs = resolve(file);
+const ART_FILE_RE = /\.px\.[jt]s$/;
+const stemOf = (f: string) => basename(f).replace(/\.px\.[jt]s$/, "");
+
+interface EntryRef {
+  project: Project;
+  assetName: string;
+  file: string;
+}
+
+export function serve(target: string, opts: ServeOptions = {}): Promise<{ url: string; close: () => void }> {
+  const abs = resolve(target);
+  const isDir = existsSync(abs) && statSync(abs).isDirectory();
   if (opts.gpu) {
     enableGpu({ adapter: typeof opts.gpu === "string" ? opts.gpu : undefined });
   }
-  const out = opts.out === false ? undefined : opts.out ?? join(dirname(abs), "out");
+  const root = isDir ? abs : dirname(abs);
+  const label = isDir ? basename(abs) + "/" : basename(abs);
+  const out = opts.out === false ? undefined : opts.out ?? join(root, "out");
+  const feedbackOut = out ?? join(root, "out");
   const log = opts.log ?? ((l: string) => console.log(l));
   const clients = new Set<ServerResponse>();
-  let project: Project | undefined;
-  let state: State = { version: 0, file: basename(abs), time: "", ms: 0, assets: [], sheets: [], models: [], errors: [] };
+  let entries = new Map<string, EntryRef>();
+  let state: State = {
+    version: 0, file: label, ...(isDir ? { folder: true } : {}), time: "", ms: 0,
+    assets: [], sheets: [], models: [], canFeedback: true, errors: [],
+  };
   const hashes = new Map<string, string>();
   const fps = new Map<string, string>();
   let watched = new Set<string>();
@@ -139,62 +166,151 @@ export function serve(file: string, opts: ServeOptions = {}): Promise<{ url: str
     for (const c of clients) c.write(msg);
   };
 
+  const discoverFiles = (): string[] => {
+    if (!isDir) return [abs];
+    return readdirSync(abs)
+      .filter((f) => ART_FILE_RE.test(f) && !f.startsWith("._vs_"))
+      .sort()
+      .map((f) => join(abs, f));
+  };
+
   const rebuild = () => {
     const t0 = performance.now();
     const gpuLabel = isGpuActive() ? `${gpuStats.adapter} (${gpuStats.backend})` : undefined;
-    const next: State = { version: state.version + 1, file: basename(abs), time: new Date().toLocaleTimeString(), ms: 0, assets: [], sheets: [], models: [], ...(gpuLabel ? { gpu: gpuLabel } : {}), errors: [] };
-    try {
-      project = loadProject(abs, { trace: true });
-    } catch (e) {
-      project = undefined;
-      next.error = errInfo(wrap(e));
+    const next: State = {
+      version: state.version + 1,
+      file: label,
+      ...(isDir ? { folder: true } : {}),
+      time: new Date().toLocaleTimeString(),
+      ms: 0,
+      assets: [],
+      sheets: [],
+      models: [],
+      ...(gpuLabel ? { gpu: gpuLabel } : {}),
+      canFeedback: true,
+      errors: [],
+    };
+    const nextEntries = new Map<string, EntryRef>();
+    const watchFiles = new Set<string>(isDir ? [abs] : [abs]);
+    const artFiles = discoverFiles();
+    const loaded: { file: string; base: string; project?: Project; error?: ErrInfo }[] = [];
+
+    for (const f of artFiles) {
+      watchFiles.add(f);
+      try {
+        const p = loadProject(f, { trace: true });
+        for (const dep of p.files) watchFiles.add(dep);
+        loaded.push({ file: f, base: basename(f), project: p });
+      } catch (e) {
+        loaded.push({ file: f, base: basename(f), error: errInfo(wrap(e)) });
+      }
     }
+
+    // In folder mode, skip files that another loaded file in the folder includes (avoid duplicating kits/libs)
+    const includedElsewhere = new Set<string>();
+    if (isDir) {
+      for (const item of loaded) {
+        if (!item.project) continue;
+        for (const dep of item.project.files) {
+          const rd = resolve(dep);
+          if (rd !== resolve(item.file)) includedElsewhere.add(rd);
+        }
+      }
+    }
+    const activeLoaded = isDir
+      ? loaded.filter((item) => !includedElsewhere.has(resolve(item.file)))
+      : loaded;
+
+    // Count asset names across active files in folder mode so collisions get `<stem>:<name>` IDs
+    const nameCounts = new Map<string, number>();
+    if (isDir) {
+      for (const item of activeLoaded) {
+        if (!item.project) continue;
+        const ownOrder = item.project.order.filter((n) => !item.project!.included.has(n));
+        for (const n of ownOrder) nameCounts.set(n, (nameCounts.get(n) ?? 0) + 1);
+      }
+    }
+
     const long: string[] = [];
-    if (project) {
-      if (isGpuActive()) project.preMarchAssets(project.order);
-      for (const name of project.order) {
+    const models = new Set<string>();
+
+    for (const item of activeLoaded) {
+      if (item.error) {
+        if (!isDir) next.error = item.error;
+        else next.errors.push({ message: `${item.base}: ${item.error.message}`, loc: item.error.loc });
+        continue;
+      }
+      const project = item.project!;
+      const order = isDir ? project.order.filter((n) => !project.included.has(n)) : project.order;
+      if (isGpuActive()) project.preMarchAssets(order);
+      const fileLong: string[] = [];
+
+      for (const name of order) {
         const def = project.assets.get(name)!;
+        const dup = isDir && (nameCounts.get(name) ?? 0) > 1;
+        const id = dup ? `${stemOf(item.file)}:${name}` : name;
         const fp = fingerprint(def);
-        const info: AssetInfo = { name, kind: def.kind, part: /(^|\.)_/.test(name), changed: false, edited: fps.size > 0 && fps.get(name) !== fp };
-        fps.set(name, fp);
+        const info: AssetInfo = {
+          name: id,
+          ...(isDir ? { file: item.base } : {}),
+          ...(dup ? { dup: true } : {}),
+          kind: def.kind,
+          part: /(^|\.)_/.test(name),
+          changed: false,
+          edited: fps.size > 0 && fps.get(id) !== fp,
+        };
+        fps.set(id, fp);
+        nextEntries.set(id, { project, assetName: name, file: item.base });
         try {
           const b = project.build(name);
           info.w = b.img.w;
           info.h = b.img.h;
-          // Animated assets: every frame counts, so an edit to frame 3 still refreshes the viewer.
-          // ponytail: a long loop isn't built to find out: taken as changed by every save (its frames
-          // fetched again), not compared frame by frame
           const loop = loopOf(project, name, b);
-          if (loop?.long) long.push(name);
-          info.hash = !loop ? b.img.hash() : loop.long ? `${b.img.hash()}@${next.version}` : project.frames(name).map((f) => f.img.hash() + f.ms).join("|");
+          if (loop?.long) {
+            long.push(id);
+            fileLong.push(name);
+          }
+          info.hash = !loop
+            ? b.img.hash()
+            : loop.long
+              ? `${b.img.hash()}@${next.version}`
+              : project.frames(name).map((f) => f.img.hash() + f.ms).join("|");
           info.steps = b.trace?.frames.length ?? 0;
-          info.changed = hashes.get(name) !== info.hash;
-          hashes.set(name, info.hash);
+          info.changed = hashes.get(id) !== info.hash;
+          hashes.set(id, info.hash);
         } catch (e) {
           info.error = errInfo(wrap(e));
           info.changed = true;
-          hashes.delete(name);
+          hashes.delete(id);
         }
         next.assets.push(info);
       }
-      next.sheets = project.sheets.map((s) => s.name);
+
+      for (const s of project.sheets) next.sheets.push(isDir ? `${stemOf(item.file)}:${s.name}` : s.name);
       if (out) {
-        // a long loop's frames, GIFs and sheets aren't written on every save (pxl build --only writes them)
-        const only = long.length ? written(project).filter((n) => !long.includes(n)) : undefined;
+        const only = fileLong.length ? written(project).filter((n) => !fileLong.includes(n)) : undefined;
         const r = writeOutputs(project, out, { preview: opts.preview, only });
-        // asset failures are already listed per asset; keep the rest (sheets, unknown names)
-        next.errors = r.errors.filter((e) => !next.assets.some((a) => a.error?.message === e.message)).map(errInfo);
-        // what /3d can show: a .glb (a loop's moments in one), or a .ply (its first moment)
-        next.models = project.models.flatMap((m) => [...(m.as.includes("glb") ? [`${m.name}.glb`] : []), ...(m.as.includes("ply") ? [m.frames ? `${m.name}_0.ply` : `${m.name}.ply`] : [])])
-          .filter((f) => existsSync(join(out, f)));
+        for (const e of r.errors) {
+          if (!next.assets.some((a) => a.error?.message === e.message)) next.errors.push(errInfo(e));
+        }
+        for (const m of project.models) {
+          for (const f of [...(m.as.includes("glb") ? [`${m.name}.glb`] : []), ...(m.as.includes("ply") ? [m.frames ? `${m.name}_0.ply` : `${m.name}.ply`] : [])]) {
+            if (existsSync(join(out, f))) models.add(f);
+          }
+        }
       }
-      watch(project.files);
-    } else watch([abs]);
+    }
+
+    next.models = [...models];
+    watch([...watchFiles]);
+    entries = nextEntries;
     next.ms = Math.round(performance.now() - t0);
     state = next;
     const bad = next.error ? 1 : next.assets.filter((a) => a.error).length + next.errors.length;
     const changed = next.assets.filter((a) => a.changed && !a.error).map((a) => a.name);
-    log(`[pxl] v${next.version} ${next.ms}ms: ${next.assets.length} assets, ${bad} error(s)` +
+    log(`[pxl] v${next.version} ${next.ms}ms: ${next.assets.length} assets` +
+      (isDir ? ` (${activeLoaded.length} files)` : "") +
+      `, ${bad} error(s)` +
       (gpuLabel && next.version === 1 ? ` [gpu: ${gpuLabel}, warm]` : "") +
       (changed.length && state.version > 1 ? `, changed: ${changed.slice(0, 8).join(" ")}${changed.length > 8 ? " …" : ""}` : "") +
       (long.length && next.version === 1 ? `\n  long loops, built a frame at a time as the page shows them${out ? ` and not written on save (pxl build --only ${long.join(",")})` : ""}: ${long.join(" ")}` : "") +
@@ -215,22 +331,24 @@ export function serve(file: string, opts: ServeOptions = {}): Promise<{ url: str
     watched = nextSet;
   }
 
-  const assetPayload = (name: string, withFrames: boolean) => {
-    if (!project) return undefined;
-    const def = project.assets.get(name);
+  const assetPayload = (id: string, withFrames: boolean) => {
+    const ref = entries.get(id);
+    if (!ref) return undefined;
+    const { project, assetName } = ref;
+    const def = project.assets.get(assetName);
     if (!def) return undefined;
     let b: BuildOut;
-    try { b = project.build(name); } catch { return undefined; }
-    const tl = b.anim, loop = loopOf(project, name, b);
+    try { b = project.build(assetName); } catch { return undefined; }
+    const tl = b.anim, loop = loopOf(project, assetName, b);
     return {
-      name, kind: def.kind, w: b.img.w, h: b.img.h, loc: def.loc,
+      name: id, kind: def.kind, w: b.img.w, h: b.img.h, loc: def.loc,
+      ...(isDir ? { file: ref.file } : {}),
       palette: def.pal.table(),
       layers: b.layers.map((l) => l.name),
-      image: encodePng(b.guide ?? b.img).toString("base64"), // reference layers show here too, as in previews
-      // each frame's ms; the frames themselves (PNGs) with a short loop's steps, else from /api/frame one at a time
+      image: encodePng(b.guide ?? b.img).toString("base64"),
       anim: tl && loop ? {
         ms: Array.from({ length: loop.n }, (_, i) => tl.durations?.[i] ?? tl.step),
-        images: withFrames && !loop.long ? project.frames(name, 0, loop.n).map((f) => encodePng(f.img).toString("base64")) : undefined,
+        images: withFrames && !loop.long ? project.frames(assetName, 0, loop.n).map((f) => encodePng(f.img).toString("base64")) : undefined,
       } : undefined,
       frames: stepsOut(withFrames ? b.trace?.frames ?? [] : []),
     };
@@ -246,7 +364,6 @@ export function serve(file: string, opts: ServeOptions = {}): Promise<{ url: str
         res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
         res.end(readFileSync(join(viewerDir, "3d.html")));
       } else if (url.pathname.startsWith("/files/") && out && state.models.includes(decodeURIComponent(url.pathname.slice(7)))) {
-        // only the files listed: nothing else of the folder is served
         res.writeHead(200, { "content-type": url.pathname.endsWith(".glb") ? "model/gltf-binary" : "application/octet-stream", "cache-control": "no-store" });
         res.end(readFileSync(join(out, decodeURIComponent(url.pathname.slice(7)))));
       } else if (url.pathname === "/app.js") {
@@ -266,13 +383,53 @@ export function serve(file: string, opts: ServeOptions = {}): Promise<{ url: str
         res.writeHead(p ? 200 : 404, { "content-type": "application/json" });
         res.end(JSON.stringify(p ?? { error: "not found" }));
       } else if (url.pathname === "/api/frame") {
-        // one frame of a loop as a PNG, built now and not kept (the page keeps the few it needs)
-        const name = url.searchParams.get("name") ?? "", i = Number(url.searchParams.get("i"));
-        if (!project?.assets.has(name)) { res.writeHead(404); res.end("not found"); return; }
-        const t = frameTime(project, name, i), png = encodePng(project.build(name, 0, t).img);
-        project.forget(name, t);
+        const id = url.searchParams.get("name") ?? "", i = Number(url.searchParams.get("i"));
+        const ref = entries.get(id);
+        if (!ref) { res.writeHead(404); res.end("not found"); return; }
+        const t = frameTime(ref.project, ref.assetName, i), png = encodePng(ref.project.build(ref.assetName, 0, t).img);
+        ref.project.forget(ref.assetName, t);
         res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" });
         res.end(png);
+      } else if (url.pathname === "/api/feedback" && req.method === "POST") {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        let aborted = false;
+        req.on("data", (d: Buffer) => {
+          size += d.length;
+          if (size > MAX_FEEDBACK_BYTES) {
+            aborted = true;
+            res.writeHead(413, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: "feedback payload too large" }));
+            req.destroy();
+          } else {
+            chunks.push(d);
+          }
+        });
+        req.on("end", () => {
+          if (aborted) return;
+          const reply = (code: number, j: unknown) => {
+            res.writeHead(code, { "content-type": "application/json" });
+            res.end(JSON.stringify(j));
+          };
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as FeedbackInput;
+            if (!body || typeof body.asset !== "string" || !body.asset) {
+              reply(400, { error: "feedback requires 'asset'" });
+              return;
+            }
+            const ref = entries.get(body.asset);
+            if (!ref) {
+              reply(404, { error: `unknown asset '${body.asset}'` });
+              return;
+            }
+            const saved = writeFeedback(feedbackOut, ref.project, ref.assetName, body, body.asset);
+            log(`[pxl] feedback saved -> ${saved.jsonPath} (${saved.noteCount} notes, ${saved.paintCount} painted px)`);
+            reply(200, { ok: true, ...saved });
+          } catch (e) {
+            if (e instanceof FeedbackError) reply(e.status, { error: e.message });
+            else reply(400, { error: e instanceof Error ? e.message : String(e) });
+          }
+        });
       } else {
         res.writeHead(404);
         res.end("not found");

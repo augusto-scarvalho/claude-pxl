@@ -59,7 +59,25 @@
   #inspect { margin: 0 12px; font: 12px var(--mono); min-height: 38px; display: flex; gap: 8px; align-items: center; }
   #inspect .sw { width: 26px; height: 26px; border-radius: 5px; border: 1px solid var(--line); flex: none; }
   #pal { display: flex; flex-wrap: wrap; gap: 3px; padding: 0 12px 12px; }
-  #pal span { width: 22px; height: 22px; border-radius: 4px; font: 10px var(--mono); display: grid; place-items: center; text-shadow: 0 0 3px #000, 0 0 2px #000; color: #fff; }
+  #pal span { width: 22px; height: 22px; border-radius: 4px; font: 10px var(--mono); display: grid; place-items: center; text-shadow: 0 0 3px #000, 0 0 2px #000; color: #fff; cursor: pointer; border: 1px solid transparent; }
+  #pal span.pick { border-color: #fff; box-shadow: 0 0 0 1px var(--accent); }
+  .btn { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; cursor: pointer; font: 12px var(--mono); }
+  .btn:hover { border-color: var(--accent); }
+  .btn.on { background: #4a283c; border-color: var(--bad); color: #ffd9e0; }
+  .btn.gal.on { background: #263f47; border-color: var(--accent2); color: #d6faf3; }
+  #annbar { display: none; align-items: center; gap: 6px; flex-wrap: wrap; padding: 7px 12px; background: #211828; border-top: 1px solid #4d2e46; font: 12px var(--mono); }
+  #annbar.on { display: flex; }
+  #annbar .swbtn { width: 18px; height: 18px; border-radius: 4px; border: 2px solid transparent; cursor: pointer; padding: 0; }
+  #annbar .swbtn.on { border-color: #fff; }
+  #annbar input[type="text"] { flex: 1; min-width: 140px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: 12px var(--mono); }
+  #annstatus { font: 11px var(--mono); color: var(--ok); }
+  #gallery { position: absolute; inset: 0; overflow: auto; padding: 16px; display: none; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; align-content: start; background: #0e0d13; }
+  #gallery.on { display: grid; }
+  .gcard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .gcard:hover { border-color: var(--accent); }
+  .gcard canvas { width: 128px; height: 128px; image-rendering: pixelated; background: #14121b; border-radius: 4px; }
+  .gcard .gnm { font: 11px var(--mono); color: var(--text); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gcard .gsub { font: 10px var(--mono); color: var(--dim); }
   kbd { font: 10px var(--mono); background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
   .keys { padding: 8px 12px 12px; color: var(--dim); font-size: 11px; line-height: 1.9; }
 </style>
@@ -70,7 +88,10 @@
   <span class="file" id="file">…</span>
   <span class="pill" id="status">connecting</span>
   <span class="pill" id="buildinfo"></span>
+  <span class="pill ok" id="gpuinfo" hidden></span>
   <a class="pill" id="three" href="/3d" target="_blank" hidden title="the models export3d wrote, to turn round (three.js from a CDN)">3D</a>
+  <button class="btn gal" id="galtog" hidden title="toggle folder gallery view">▦ gallery</button>
+  <button class="btn" id="anntog" title="annotate pixels & drop numbered notes for the agent (a)">✎ annotate</button>
   <span class="grow"></span>
   <label class="tog"><input type="checkbox" id="follow" checked> follow edits</label>
   <label class="tog"><input type="checkbox" id="gridtog" checked> grid</label>
@@ -83,7 +104,19 @@
   <div id="assets"></div>
 </section>
 <main>
-  <div id="stage"><canvas id="view"></canvas><div id="hud"></div><div id="err"></div></div>
+  <div id="stage"><canvas id="view"></canvas><div id="gallery"></div><div id="hud"></div><div id="err"></div></div>
+  <div id="annbar">
+    <button class="btn on" id="tbrush" title="paint marks (shift-drag to pan)">brush</button>
+    <button class="btn" id="tnote" title="click a pixel to pin a numbered note">note</button>
+    <button class="btn" id="terase" title="erase marks (or right-drag)">erase</button>
+    <span id="mswatches" style="display:flex;gap:4px"></span>
+    <select id="bsize" title="brush size"><option value="1">1px</option><option value="2">2px</option><option value="4">4px</option></select>
+    <button class="btn" id="annundo">undo</button>
+    <button class="btn" id="annclear">clear</button>
+    <input type="text" id="anncomment" placeholder="comment for agent (or click palette swatch to paint its color)…">
+    <button class="btn" id="annsend" style="border-color:var(--ok);color:var(--ok)">send feedback</button>
+    <span id="annstatus"></span>
+  </div>
   <div id="timeline">
     <button id="first" title="first step (Home)">⏮</button>
     <button id="prev" title="previous step (←)">◀</button>
@@ -105,7 +138,7 @@
   <div id="inspect">hover the image</div>
   <h3>Palette</h3>
   <div id="pal"></div>
-  <div class="keys"><kbd>space</kbd> play <kbd>←</kbd><kbd>→</kbd> step <kbd>↑</kbd><kbd>↓</kbd> asset <kbd>wheel</kbd> zoom <kbd>drag</kbd> pan <kbd>f</kbd> fit</div>
+  <div class="keys"><kbd>space</kbd> play <kbd>←</kbd><kbd>→</kbd> step <kbd>↑</kbd><kbd>↓</kbd> asset <kbd>a</kbd> annotate <kbd>wheel</kbd> zoom <kbd>drag</kbd> pan <kbd>f</kbd> fit</div>
 </section>
 <script type="module" src="/app.js"></script>
 </body>

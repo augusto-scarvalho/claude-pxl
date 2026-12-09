@@ -1964,7 +1964,7 @@ High-ROI ideas extracted from auditing 20 external 3D, pixel-art, motion, and ag
   - `pxl build --godot`: emit Godot 4 `SpriteFrames` `<name>.tres` beside every sheet and anim strip (`src/core/godot.ts`: `AtlasTexture` sub-resources, per-tag FPS/duration/loop, `CanvasTexture` wiring when `<name>_n.png` normal maps exist, and `.gdignore` in `_preview/`).
   - `pxl serve --host <addr>`: bind live viewer to a chosen interface (e.g. `0.0.0.0` for LAN/WSL viewing while GPU runs on a desktop).
   - Host-specific `LOCAL.md` (git-ignored) checked at the top of `SKILL.md` so multi-machine setups (GPU workstation with coordinator vs CPU-only laptop) stay clean without touching the tracked `SKILL.md`.
-- [ ] **Wave 19 — Live Viewer Annotate Mode & `pxl serve <folder>`** *(inspired by `uilianks/pxl` & `franshjy/claude-pxl`)*:
+- [x] **Wave 19 — Live Viewer Annotate Mode & `pxl serve <folder>`** *(inspired by `uilianks/pxl` & `franshjy/claude-pxl`)*:
   - **Viewer Annotate Mode (`src/node/feedback.ts`, `POST /api/feedback`)**: paint markup or palette-color strokes and drop numbered pixel pins `(x, y)` + notes right in `pxl serve`, writing `<out>/_feedback/<asset>.json` (enriched with 3D `part` and source `file:line` via `mapPixel`), `<asset>.annotated.png`, `<asset>.marks.png`, and `<asset>.current.png`.
   - **`pxl serve <folder>`**: serve a directory of `*.px.js` files with per-file error isolation, automatic skipping of files included by another file, prefix-grouped gallery playing all anims at once, and warm `--gpu` persistence.
 - [ ] **Wave 20 — 2D Craft & Line Ergonomics** *(inspired by `boticlawn/claude-pxl`, `Waysel07/claude-pxl`, `halilogia/claude-pxl`, `uilianks/pxl`)*:
