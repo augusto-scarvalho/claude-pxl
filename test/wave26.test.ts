@@ -234,10 +234,48 @@ describe("Wave 26: compare --metrics, PNG delight, study --beats & compact MCP s
       const shotOut = join(dir, "shot_a.png");
       const sh = await handleMcpMessage({
         jsonrpc: "2.0", id: 5, method: "tools/call",
-        params: { name: "pxl_shot", arguments: { file: artPath, asset: "a", out: shotOut } },
+        params: { name: "pxl_shot", arguments: { file: artPath, asset: "a", bg: "#20222b", labels: true, out: shotOut } },
       });
       assert.equal((sh?.result as { isError?: boolean })?.isError, false);
       assert.ok(existsSync(shotOut), "pxl_shot via MCP should write PNG output");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports ergonomic relight(opts), single-hex colorList, grad() hex-arg hint, and c.model3d(path)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pxl-w26-ergo-"));
+    try {
+      // Minimal valid ASCII OBJ triangle for c.model3d(path) test
+      writeFileSync(join(dir, "tri.obj"), "v -0.5 0 0\nv 0.5 0 0\nv 0 1 0\nf 1 2 3\n");
+      const artPath = join(dir, "ergo.px.js");
+      writeFileSync(artPath, `
+        pal({ k: "#181820", b: "#204080", B: "#4080d0", c: "#80c0ff" });
+        ramps("kbBc");
+        // relight({ light }) without needing undefined as arg 1 (both op and c.relight)
+        sprite("relit_op", { w: 10, h: 10 }, rect(2, 2, 6, 6, "B"), relight({ light: [1, -0.5], reach: 1 }));
+        sprite("relit_fn", { w: 10, h: 10 }, (c) => { c.rect(2, 2, 6, 6, "B"); c.relight({ light: [1, -0.5], reach: 1 }); });
+        // single "#rrggbb" passed to glow/noise/grad works without splitting char-by-char
+        sprite("hex_glow", { w: 12, h: 12, bg: "#101018" }, rect(4, 4, 4, 4, "#ffaa00"), glow("#ffaa00", { r: 3 }));
+        // top-level model3d("tri.obj") loads & caches automatically; c.model3d(loaded) draws inside functions
+        const tri = model3d.load("tri.obj");
+        sprite("tri_op", { w: 16, h: 16 }, model3d("tri.obj", { scale: 12, outline: "k" }));
+        sprite("tri_fn", { w: 16, h: 16 }, (c) => { c.model3d(tri, { scale: 12, outline: "k" }); });
+        sprite("tri_bad", { w: 16, h: 16 }, (c) => { c.model3d("tri.obj", { scale: 12 }); });
+      `);
+      const p = loadProject(artPath);
+      assert.deepEqual(p.image("relit_op").data, p.image("relit_fn").data);
+      const glowImg = p.image("hex_glow");
+      assert.notEqual(glowImg.get(3, 5), pack(0x10, 0x10, 0x18), "single #hex glow should brighten surrounding opaque background");
+      assert.deepEqual(p.image("tri_op").data, p.image("tri_fn").data);
+      assert.ok((p.image("tri_fn").bounds()?.w ?? 0) >= 6, "model3d('tri.obj') should draw triangle");
+      assert.throws(() => p.image("tri_bad"), /model3d\.load\("tri\.obj"\)/);
+
+      // grad(x,y,w,h, "#hex1", "#hex2") throws actionable array hint
+      const badPath = join(dir, "bad_grad.px.js");
+      writeFileSync(badPath, `sprite("g", { w: 8, h: 8 }, (c) => c.grad(0, 0, 8, 8, "#112233", "#445566"));`);
+      const bp = loadProject(badPath);
+      assert.throws(() => bp.image("g"), /pass multiple "#hex" colors as an array/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

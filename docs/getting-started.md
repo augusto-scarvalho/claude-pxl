@@ -224,6 +224,8 @@ Useful options:
   number: pixel art at 2.5× has pixels of two sizes.
 - `--aseprite` also writes each asset as an `.aseprite` file to keep editing by hand. Copy it out of
   `out/`: the next build overwrites it.
+- `--godot` also writes native Godot 4 `SpriteFrames` `.tres` files beside every anim strip and sheet
+  (automatically wiring `CanvasTexture` normal maps when `_n.png` exists, plus `_preview/.gdignore`).
 - `--every 3` keeps one frame in three in the preview GIFs of a long loop.
 - `--profile` says where a slow build spends its time.
 
@@ -243,14 +245,18 @@ Useful options:
 | know what is where in a scene, what covers what | `pxl describe art.px.js meadow` (`--brief` when busy) |
 | find which line (and 3D part) painted a pixel | `pxl steps art.px.js slime --at 3,2` |
 | print debug values from inside a `.px.js` file | call `log("tag", value)` anywhere in your art code (prints during `build` / `shot`) |
-| check before calling it done | `pxl check art.px.js` (see below; `--edges` checks contour cleanup) |
+| check before calling it done | `pxl check art.px.js` (`--edges` checks contour cleanup, `--motion` runs loop/flicker/foot-slide/head gates, `--fix` repairs rules) |
+| zoom in 2× on head or feet without manual `--at` math | `pxl shot art.px.js hero --focus head,feet` |
+| watch a whole folder of `.px.js` files or paint feedback pins | `pxl serve examples/ --host 0.0.0.0` (press `a` in the viewer for Annotate Mode → `_feedback/`) |
+| export Godot 4 `SpriteFrames` `.tres` alongside sheets | `pxl build art.px.js --godot` |
 | post it | `pxl build art.px.js --share 4`: every asset 4 times bigger in `out/share/`, clean, a GIF when it moves |
 | get around a long file | `pxl list art.px.js --own --find slime` (each definition's line range and comment) |
 | look up an op or option | `pxl help <name>`; `pxl help` alone for the index |
 | take a ready prop, tree, character, or mount instead of drawing it | `pxl lib` lists the library, `pxl lib <entry>` prints a card and the `include` that takes it, `pxl lib draft make3d.oak --genre topdown16` turns a 3D one to a genre's camera ([lib/README.md](../lib/README.md)) |
-| match a reference sprite's silhouette or diff pixel colors | `pxl compare art.px.js hero ref.png --shrink 2`; `pxl compare ref.png` alone measures its rows |
+| match a reference sprite's silhouette, diff pixels, or get multi-axis scores | `pxl compare art.px.js hero ref.png --shrink 2`; `--metrics` reports IoU, Chamfer, 5-band widths, and OKLab ΔE |
 | hold a new part to one you approved, row by row or pixel by pixel | `pxl compare art.px.js head_new head_old --anchor --pixels` (or `other.px.js:head`) |
-| learn from finished art, a frame folder, or a 3D model | `pxl study ref.gif`, `pxl study frames/ --px 1`, or `pxl study model.stl` |
+| learn from finished art, a frame folder, or a 3D model | `pxl study ref.gif` (`--beats` for timing-only `beats.json`), `pxl study frames/ --px 1`, or `pxl study model.stl` |
+| expose pxl to an MCP client (Claude Desktop, Cursor, ...) | `pxl mcp` (zero-dep stdio server with 5 compact tools) |
 | preview a 3D reference model from multiple angles | `pxl shot model.stl --dirs 5 --pitch 20` (also `.glb`, `.obj`, `.blend`; `--up y` if tipped) |
 | convert `.blend` ↔ `.glb` or render headless Blender turnarounds | `pxl blender model.blend --out model.glb` (`--dry` previews the command) |
 | measure one thing moving in a reference | `pxl study ref.gif --at x,y,w,h` (its box every frame, its spacing; the region in the drawing's own pixels, as `shot` shows it) |

@@ -916,6 +916,7 @@ declare global {
     noise(x: number, y: number, w: number, h: number, colors: string | string[], density?: number, seed?: number, on?: string): void;
     shade(where?: PxRegion, steps?: number, density?: number | ((x: number, y: number) => number)): void;
     light(where?: PxRegion, steps?: number, density?: number | ((x: number, y: number) => number)): void;
+    relight(opts: PxRelight): void;
     relight(where?: PxRegion, opts?: PxRelight): void;
     /** Cel-style 2D form shading along ramps over opaque pixels matching `on` / `where`. */
     form(opts?: PxFormOpts): void;
@@ -1370,6 +1371,7 @@ declare global {
   function shade(where?: PxRegion, steps?: number, density?: number | ((x: number, y: number) => number)): PxOp;
   function light(where?: PxRegion, steps?: number, density?: number | ((x: number, y: number) => number)): PxOp;
   /** Volume for flat art: edges facing the light step lighter along their ramp, edges facing away darker. */
+  function relight(opts: PxRelight): PxOp;
   function relight(where?: PxRegion, opts?: PxRelight): PxOp;
   /** Cel-style 2D form shading along ramps over opaque pixels matching `on` / `where`. */
   function form(opts?: PxFormOpts): PxOp;

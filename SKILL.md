@@ -7,7 +7,7 @@ description: Creates pixel art (game sprites, characters, animations, items, ico
 
 Write a `.px.js` file; pxl renders PNGs, GIFs and upscaled previews you can inspect. `PXL` below
 means `node <this skill's directory>/bin/pxl.js` (Node ≥ 22.18, no install). `PXL --help` lists
-every command and flag.
+every command and flag. (`PXL mcp` exposes 5 compact fused tools over stdio for MCP-first clients.)
 
 ## Workflow
 
@@ -16,69 +16,67 @@ If `LOCAL.md` exists in this skill's directory, read it first for host-specific 
 1. Reuse first: browse `PXL lib` or the closest example ([below](#examples)). Map large files with
    `PXL list <file> --own --find <words>` and read only needed line ranges. Reference inputs: `PXL shot`
    or `PXL study` reads images, GIFs, video (JPEG/WebP/video need ffmpeg), PNG frame folders (`--px 1`),
-   and 3D models (`.stl`/`.glb`/`.obj`/`.blend`, `--up z|y`, `--yaw N`, `--bg #hex`;
-   `PXL help "characters 2"`). `PXL blender` converts `.blend` ↔ `.glb` headlessly.
+   timing beats (`study --beats` → `beats.json`), and 3D models (`.stl`/`.glb`/`.obj`/`.blend`,
+   `--up z|y`, `--yaw N`, `--bg #hex`; `PXL help "characters 2"`). `PXL blender` bridges `.blend` ↔ `.glb`.
 2. Look in one call: `PXL shot art.px.js <name>` renders to `out/_shot/<name>.png` (or `--out FILE.png`/`.gif`),
    reports changes since the last shot, and prints `check` warnings. Pack multiple views into **one**
-   contact sheet/process: `a+b+c` joins labelled cells on one row (spaces = new rows), `--cols N`
-   wraps entries/globs/GIFs, `--labels` adds row labels (`--frames all`) or cell labels (`--gif`),
-   `--bg #hex` overrides matte background (also `build --share N --bg #hex`), `--quiet` (`-q`) drops
-   chatter. Also: `--frames 0,12,30`, `--at x,y,w,h`, `--gif` (`--hold` rests shorter clips),
+   contact sheet: `a+b+c` joins labelled cells on one row (spaces = new rows), `--cols N` wraps
+   entries/globs/GIFs, `--labels` adds row/cell labels, `--focus head,feet` appends 2× auto-zoomed
+   close-ups, `--bg #hex` overrides matte background (also `build --share N --bg #hex`), `--quiet`
+   drops chatter. Also: `--frames 0,12,30`, `--at x,y,w,h`, `--gif` (`--hold` rests shorter clips),
    `--depth`, `--bands H`, `--grey`, `--ref`, `--boxes`, `--sockets`, `--gpu`. Exact pixels:
-   `PXL ascii art.px.js <name...>` (`--trim`, `--anchor`, `--parts`, `--at x,y,w,h`). Scenes:
-   `PXL describe art.px.js <scene>` (`--brief` when busy) prints positions, gaps, cover, contrast
-   and motion as text — answer layout questions from it, not by eyeballing.
-3. Batch all fixes from one look in one turn (every turn re-reads the conversation). Edit in place;
-   never rewrite whole files. `describe --diff` lists changes; `shot --vs <HEAD|file|dir> --diff` (and
-   `--gif --vs`) stacks diffs; `log(...)` prints debug values; `PXL steps art.px.js <name> --at x,y`
-   names the line and 3D part that painted a pixel (following `base` chains).
+   `PXL ascii art.px.js <name...>` (`--trim`, `--anchor`, `--parts`, `--at`). Scenes:
+   `PXL describe art.px.js <scene>` (`--brief` when busy) gives layout/gaps/contrast/motion as text.
+3. Prototype 2–3 small variants (`a+b+c` or `--at`) before painting full scenes. Batch all fixes from
+   one look in one turn (edit in place; never rewrite whole files). `describe --diff`, `shot --vs <HEAD|file|dir> --diff`
+   (and `--gif --vs`), `log(...)`, and `PXL steps art.px.js <name> --at x,y` (source line + 3D part,
+   following `base` chains) speed debugging.
 4. Small scene edits (move, add, recolor, flip, turn): `PXL inspect art.px.js <scene> --find stall`
    (`--id <id>`), preview with `PXL edit art.px.js <scene> '{ "op": "move", "target": "<id>", "by": [-3, 0] }' --dry`,
-   then apply without `--dry` (`PXL help "inspect and edit"`).
-5. `PXL build art.px.js` writes PNGs, sheets and GIFs to `out/` (includes via `--only a,b` or `--all`)
-   and previews to `out/_preview/`. Iterate with `--only`, `--no-preview`, `--quiet`; use `--profile`
-   when slow (`PXL help pure`). Not every PC has a GPU: stay on CPU for small 2D sprites; before heavy
-   3D/HD-2D/GIF work, probe `PXL --gpu-list` once — if a hardware GPU is available, use `--gpu` (or
-   `PXL_GPU=1`) consistently across `shot`/`build`/`check`/`serve`; on CPU-only hosts, stay on CPU with
+   then apply (`PXL help "inspect and edit"`).
+5. `PXL build art.px.js` writes PNGs, sheets, GIFs (`--only`, `--all`, `--no-preview`, `--quiet`,
+   `--godot` for Godot 4 `.tres`, `--aseprite`, `--share N`, `--profile`). Not every PC has a GPU:
+   stay on CPU for small 2D sprites; before heavy 3D/HD-2D/GIF work, probe `PXL --gpu-list` once —
+   use `--gpu` (or `PXL_GPU=1`) consistently if a hardware GPU is available, or stay on CPU with
    `pure()` and `--every` (`PXL help gpu`).
-6. Iterate with `PXL check art.px.js <name>`; before handing over, run `PXL check art.px.js` across
-   every scene, rig and frame (`check: { every: N }` on long stories) + `expect`/`expect3d` (`--fix`).
-   Fix or justify warnings; inspect LOOK lines (`--edges`) and verify `"not run: lit side"` didn't skip
-   lighting (add `world.light` or `lighting()`). Replacing approved art: show `name` vs `name_old` or
-   `PXL compare` (`--anchor`, `--pixels`). More: `PXL help "scenes 14"`.
-7. Live preview: run `PXL serve art.px.js` (add `--gpu` on heavy GPU scenes) in the background, share
-   the URL, and stop it when done. Never open a headless browser; run one heavy job at a time.
+6. Check before handing over: `PXL check art.px.js` across every scene/rig/frame (`--motion` for
+   loop/flicker/foot-slide/head consistency, `--edges`, `--fix` for `expect`/`expect3d`). Treat
+   metrics (`check`, `--motion`, `PXL compare --metrics` IoU/Chamfer/width-bands/OKLab ΔE, `--anchor`,
+   `--pixels`) as confirmation, never a substitute for visually inspecting the PNG/GIF; list any
+   remaining visual flaws explicitly. Verify `"not run: lit side"` didn't skip lighting (`PXL help "scenes 14"`).
+7. Live preview: `PXL serve <art.px.js | folder>` (`--host 0.0.0.0`, `--gpu` on heavy scenes) opens
+   step replay, `/3d`, and Annotate Mode (`a`: brush + pixel pins saved to `_feedback/`). Share the
+   URL and stop it when done. Never open a headless browser; run one heavy job at a time.
 
 ## A big scene: ask how to make it
 
-For a big scene (320×180+, many props, animated), ask the user first with session length: **one agent**
-(default, cheapest, most coherent; or a fresh agent with a brief) vs **a pipeline** (forks per part from
-a new session: denser, less coherent, ~5× tokens, ~2× time):
-[docs/agents.md](docs/agents.md#a-big-scene-one-agent-a-fresh-one-or-a-pipeline).
+For a big scene (320×180+, many props, animated), ask first with session length: **one agent**
+(default, cheapest, most coherent; or a fresh agent with a brief) vs **a pipeline** (forks per part:
+denser, less coherent, ~5× tokens, ~2× time): [docs/agents.md](docs/agents.md#a-big-scene-one-agent-a-fresh-one-or-a-pipeline).
 Approve stages: camera + ground blocks, props, then people; new moves as flat blocks first
 (`bk_<move>_<dir>` in `lib/characters/traveler.px.js`).
 
 ## Looking things up
 
 Never `read_file` whole guides or `reference.md` to look up an option (early reads are paid every
-later turn). `PXL help` is the index; `PXL help <name>` prints an op's reference and uses;
+turn). `PXL help` is the index; `PXL help <name>` prints an op's reference and example uses;
 `PXL help "<guide> <numbers or words>"` prints only those sections:
 
 | Making | Read |
 |---|---|
 | game sprites (platformer, top-down, fighting, racing, HD-2D) | pick the profile first: `PXL help "scenes 18 19"` (`genre()`; draw a new density simpler, never scale) |
-| studying a 2D or 3D reference (.png, .gif, .mp4, .stl, .glb, .obj, .blend) | `PXL help "characters 2"`, `PXL help study`, `PXL help blender` |
-| a person or humanoid | `PXL help "characters 1 4 7 basics"`; by need "three quarters", "new head", "four directions", "turned to a diagonal"; 2-3 reference/existing art, 8 variants, 10 animated limbs, 12 frame counts, 13 game look, 14 fighting sprite |
+| studying a 2D/3D reference (.png, .gif, .mp4, .stl, .glb, .obj, .blend) | `PXL help "characters 2"`, `PXL help study`, `PXL help blender` |
+| a person or humanoid | `PXL help "characters 1 4 7 basics"`; by need "three quarters", "new head", "four directions", "turned to a diagonal"; 2-3 ref, 8 variants, 10 limbs, 12 timing, 13 game look, 14 fighting |
 | a small animal | `PXL help "characters 1 9"` |
 | a big figure or prop (48 px+), part by part on a skeleton | `PXL help "characters 11"` (`rig`) |
 | a 4- or 8-direction walking field sprite | `PXL help "a body that turns"` (`rig3d`, blocks first; baked head + hand face retouch), then `PXL help "characters 5 6 idles"`; by need "attacks", "subpixel" |
 | a story: figures walking and talking | `PXL help route`, `PXL help bubble`, `"story in a diorama"` |
-| a scene, level, building or environment | `PXL help "scenes 1 3 11 shot describe and check"`; by need: 2 ground, 4 trees, 5 water, 6 distance, 7 perspective ("perspective basics", HD-2D "diorama"), 8-10 loops/parallax, 16 projections; kit: `PXL help "environment 10"` |
+| a scene, level, building or environment | `PXL help "scenes 1 3 11 shot describe and check"`; by need: 2 ground, 4 trees, 5 water, 6 distance, 7 perspective (HD-2D "diorama"), 8-10 loops/parallax, 16 projections; kit: `PXL help "environment 10"` |
 | lamps, night, light blocked by walls | [lighting.md](lighting.md) (~3.5k tokens) |
 | non-quarter turns; 8/16 directions | `PXL help "rotation short version"`, then "rotation angles" |
-| 3D things: turns, sways, multiple cameras | `PXL help "scenes 17"`; prop to sprites: `turnaround` |
-| shader-like effects, particles, smoke, spells | `PXL help effect`, `emitter`, `smoke`, `spell`; hits/explosions `PXL help "effect cards"`; custom element `"designing an element"` |
-| heavy 3D/HD-2D renders, long GIFs, CPU vs GPU | `PXL help gpu` (probe `PXL --gpu-list` once; when `--gpu` helps vs CPU-only hosts, portable `pure()` rules) |
+| 3D fields, `.glb`/`.ply`/`.bvh`, turns, sways | `PXL help "scenes 17"`, `PXL help model3d`, `PXL help bvh`, `turnaround` |
+| shader-like effects, particles, smoke, spells | `PXL help effect`, `emitter`, `smoke`, `spell`; hits/explosions `PXL help "effect cards"`; custom `"designing an element"` |
+| heavy 3D/HD-2D renders, long GIFs, CPU vs GPU | `PXL help gpu` (probe `PXL --gpu-list` once; when `--gpu` helps vs CPU-only hosts, portable `pure()`) |
 
 ## Template
 
@@ -113,53 +111,51 @@ sheet("chars", ["slime*", "chest"], { pad: 1 })
 One line per area; `PXL help <name>` prints full details for any op or option.
 
 - **Colors**: 1-char `pal` keys, `"#hex"`, `"."` skip, `"_"` erase. `use("pico8" | "sweetie16" |
-  "endesga32" | "palette.hex")`; `shades("HGgl", "#5aa040")` generates hue-shifted ramps.
-- **Order**: grids, ops, `(c, fi) => { ... }` functions and `layer(...)`s run in order; then
-  mirror → swap → flip → rot → angle → aa → inline/outline/outline8 (+1px) → crop.
-- **Regions** (`where`, `clip(region, ...items)`): `[cx, cy, r]`, `[x, y, w, h]`, polygon points,
-  or `(x, y) => bool`. `shade`/`light(region, steps, density)` step along `ramps` (`density` can be `(x, y) => k`).
-- **Reuse**: `base` + `swap` for variants; `_parts` + `stamp` + `grid(x, y, s, { flip })`; `bg` on sprites/anims;
-  `own()`/`own.prefix` + `group` for families; `pivot: "bottom"`, `id`, relations (`beside`, `on`, `along`, `apart`) +
-  `expect` (`PXL help expect`); `scatter`; `tilemap`/`pattern`/`corners()`/`sides()` (`map` fn for variants).
-- **Animation**: `anim(...)` with `frame()` patches, or `frames: n` (`ms: [...]`) with `(c, fi)` reading
-  `fi`/`c.frame`/`c.phase`/`c.data()`/`c.asset()` (read-only, skips scene loop); `scene({ loop: "longest" | "hold" })`;
-  `scroll()`, `clouds()`, `plume()`, `c.cross()` loop seamlessly; `tween()` keys poses; `route()` walks paths.
-- **Existing art**: `sprite("x", { png, normals, area, shrink, palettize })`, `anim(..., { png, frames })`, `rampmap`.
-- **Out**: `sheet()` (+ JSON with tags, `cell`, `format`, `scale`, `slots`, `normalSuffix`/`emitSuffix`),
+  "endesga32" | "palette.hex")`; `shades("HGgl", "#5aa040")` builds hue-shifted ramps.
+- **2D Craft & Order**: grids, ops (`blob`, `isobox`+`iso`, `deform`, `form`, `relight({ light })`),
+  `(c, fi) => {}`, `layer(...)`; then mirror → swap → flip → rot → angle → `form` → `inner` (`innerSkip`,
+  `followInk`) → aa → inline/outline/outline8 (`outlineHoles: false`) → crop.
+- **Regions** (`where`, `clip`): `[cx, cy, r]`, `[x, y, w, h]`, polygon, or `(x, y) => bool`.
+  `shade`/`light(region, steps, density)` step along `ramps` (`density` can be `(x, y) => k`).
+- **Reuse**: `base` + `swap`; `_parts` + `stamp` + `grid(x, y, s, { flip })`; `bg`; `own()`/`own.prefix` +
+  `group`; `pivot`, `id`, relations (`beside`, `on`, `along`, `apart`) + `expect`; `scatter`; `tilemap`/`corners()`/`sides()`.
+- **Animation & Atmosphere**: `anim` with `frame()` patches or `frames: n` (`ms`) + `(c, fi)` reading
+  `fi`/`c.phase`/`c.data()`/`c.asset()`; `scene({ loop: "longest" | "hold" })`; seamless `scroll()`,
+  `clouds()`, `plume()`, `critters()` (`butterfly`/`bird`/`firefly`/`fish`), `groundMarks()`, `timeOfDay()`,
+  `c.cross()`, `tween()`, `route()`.
+- **Existing art**: `sprite("x", { png, delight, normals, area, key, shrink, palettize })`, `anim(..., { png, frames })`, `rampmap`.
+- **Out**: `sheet()` (JSON tags, `cell`, `format`, `scale`, `slots`, `normalSuffix`/`emitSuffix`),
   GIFs, Tiled `.tmj`, `build --aseprite`, `build --godot`, `build --share 4`.
-- **Light**: `shade:`/`light:` layers, `cast` shadows (`of` a layer; `"sun"`, `shadow: "ellipse"`/`blob`),
+- **Light**: `shade:`/`light:` layers, `cast` shadows (`of` layer, `"sun"`, `shadow: "ellipse"`/`blob`),
   `relight`/`plate()`, `glow`, `lighting()` ([lighting.md](lighting.md)).
-- **Text**: built-in 3×5 `text()`, or `include` `lib/ui/font5x7.px.js` for `{ font: "5x7" }`; `bubble()`.
+- **Text**: 3×5 `text()`, `lib/ui/font5x7.px.js` `{ font: "5x7" }`, `bubble()`.
 - **Meters & HD-2D**: `perspective()`, `plane()`, `terrain()`, `solids()`/`shadows()`, `mesh()` +
   `model()`, `sprites3d()`, `sizes`, `post()` (DoF, bloom, `lut`, `grain`); `capsule`, `flame({ style: "plume" })`
-  (`PXL help "scenes 7"`, `PXL help post`). In `sort: "y"` layers, `z` breaks ties and `sortY` overrides the row.
+  (`PXL help "scenes 7"`). In `sort: "y"` layers, `z` breaks ties and `sortY` overrides the row.
 - **Effects & spells**: `effect(kind)` (dissolve, pixelate, dither, tint, distort, emit, aura,
-  `sway({ pad, profile, lag })`, energy), per-copy `fx`; `smoke()`, `emitter()` + `particles()`,
-  `trail()`, `ability()`; `cast(spell(...))` (per-primitive depth in `mesh()`; `depth: "single"` legacy).
-- **3D fields**: `sdf` (`frustum`, `planeAt`, `lathe`, `prism`, `orient`, `grow`, closed planes, `mat({ override: true })`) via
-  `surface()` (`flat`, `clean`), `voxels()`, `mesh()`, `volume()`, `draw3d()`, `sdf.scatter` +
-  `sdf.splats("file.ply")` + `splats({ cast })`, `decal({ views, snap })`, `world3d` + `make3d` + `expect3d`, scoped `look3d`,
-  `turnaround({ sockets, pivot })`, `rig3d` (`rig3d.joints()`, `.field()`, per-move `w`/`h`/`pivot`/`headings`,
-  `shift`, `j.frustum()`, `j.union()`, `j.rod`/`j.smear` `{ over }`, `over: "depth"`, `views` `{ grid, on }` retouch), `export3d` (`PXL help "scenes 17"`).
+  `sway({ pad, profile, lag })`, energy), per-copy `fx`; `smoke()`, `emitter()`, `particles()`,
+  `trail()`, `ability()`, `cast(spell(...))`.
+- **3D & Rigs**: `sdf` (`frustum`, `planeAt`, `lathe`, `prism`, `orient`, `grow`, `mat({ override: true })`) via
+  `surface()` (`leaf: true`), `voxels()`, `mesh()`, `volume()`, `draw3d()`, `sdf.scatter`,
+  `sdf.splats("file.ply" | "model.glb")` + `splats({ vote, cast, outline: "self", palette: "hue" })`,
+  `model3d("file.glb")` (`.load`/`.turnaround`/`.faces`, skinned anims, `_n`/`_e`), `decal({ views, snap })`,
+  `world3d` (`.clearance`, `.section`, `.contacts`) + `make3d` + `expect3d`, `turnaround`,
+  `rig3d` (`rig3d.chain`, `.release`/`release: "auto"`, `.joints`, `.field`, `j.strand`, `j.cape`, `j.frustum`,
+  `j.rod`/`j.smear`, `views` `{ grid, on }`), `bvh()`, `kit.stressTest()`, `export3d` (`PXL help "scenes 17"`).
 - **Procedural texture**: `hash`, `vnoise`, `fbm`, `fbmLoop`, `bayer`, `seamless` (`PXL help vnoise`).
 
 ## Examples
 
 [examples/README.md](examples/README.md) indexes all examples. Copy the closest structure:
 
-- **First files**: `basics.px.js`, `platformer.px.js`, `topdown.px.js`, `isometric.px.js`.
-- **The library** (`lib/` — `include` instead of redrawing): `PXL lib` summarizes subjects, genres
-  and cells; `PXL lib props`, `--genre topdown16` or `--cell side/32` lists entries; `PXL lib <entry>`
-  shows its card and `include`; `PXL lib draft <entry> --genre topdown16` drafts a 3D entry into a
-  genre. Mend a near fit (params, `swap`, redone part) rather than redrawing from scratch.
-- **Characters & mounts** (`lib/characters/`): `hero` (4-dir tagged sheet), `knight` (`rig`),
-  `traveler`, `crew`, `miko` (`rig3d`, 8-dir), `kit` (modular HD-2D generator, `hd2d/character_kit.px.js`),
-  `mounts` (8 HD-2D mount species, mounted riders & wagons, `hd2d/mounts.px.js`); `rig/warden.px.js`,
-  `tropical/girl.px.js`.
-- **Scenes**: `sunset/`, `tropical/`, `halloween/`, `cyberpunk/`, `no_magic.px.js`, `shrine/`,
-  `lighting.px.js`, `parallax/train.px.js`.
-- **Perspective & HD-2D**: `perspective/`, `hd2d/plaza.px.js`, `hd2d/graveyard.px.js`, `hd2d/harbor.px.js`.
-- **Effects, spells, 3D**: `hd2d/clearing.px.js`, `spells.px.js`, `sdf/` (start from `world.px.js`).
+- **First files & 2D craft**: `basics.px.js`, `craft_and_life.px.js`, `platformer.px.js`, `topdown.px.js`, `isometric.px.js`.
+- **Library** (`lib/` — `include` instead of redrawing): `PXL lib` lists subjects/genres/cells;
+  `PXL lib <entry>` shows card + `include`; `PXL lib draft <entry> --genre topdown16` drafts 3D into a genre.
+- **Characters & mounts** (`lib/characters/`): `hero`, `knight` (`rig`), `traveler`/`crew`/`miko` (`rig3d`),
+  `kit` (modular HD-2D + `kit.stressTest`, `hd2d/character_kit.px.js`), `mounts` (8 species, `hd2d/mounts.px.js`), `rig/warden.px.js`.
+- **Scenes & HD-2D**: `sunset/`, `tropical/`, `halloween/`, `cyberpunk/`, `no_magic.px.js`, `shrine/`,
+  `lighting.px.js`, `parallax/train.px.js`, `perspective/`, `hd2d/{plaza,graveyard,harbor,clearing}.px.js`.
+- **Effects & 3D**: `spells.px.js`, `sanctuary_3d.px.js`, `sdf/` (start from `world.px.js`).
 
 Every command on an example writes `out/` next to it — pass `--out <scratch dir>`.
 

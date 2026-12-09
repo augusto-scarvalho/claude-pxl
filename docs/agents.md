@@ -213,11 +213,14 @@ Commands run on one of pxl's examples write an `out/` next to it, so the agent g
 
 For MCP-first agent hosts (Claude Desktop, Cursor, custom MCP orchestrators), `pxl mcp` starts a
 zero-dependency JSON-RPC 2.0 stdio server exposing 5 fused tools (`pxl_shot`, `pxl_describe`,
-`pxl_check`, `pxl_inspect`, `pxl_edit`) under ~800 schema tokens.
+`pxl_check`, `pxl_inspect`, `pxl_edit`) under ~850 schema tokens.
 
-To watch it work, ask the agent to start `pxl serve art.px.js` in the background and give you the
-URL: the viewer replays each save op by op. An HD scene's long loop plays as each frame is built
-when the page asks for it, a second or two a frame.
+To watch it work, ask the agent to start `pxl serve art.px.js` (or `pxl serve folder/` for a live
+gallery; `--host 0.0.0.0` for LAN) in the background and give you the URL: the viewer replays each
+save op by op. Press `a` (Annotate Mode) to paint markup or drop numbered pixel pins with notes —
+saving writes `<out>/_feedback/<asset>.json` (enriched with 3D `part` and source `file:line`) and
+annotated PNGs that the agent can inspect and fix in one turn. An HD scene's long loop plays as each
+frame is built when the page asks for it, a second or two a frame.
 
 ## Blocks first, then paint
 

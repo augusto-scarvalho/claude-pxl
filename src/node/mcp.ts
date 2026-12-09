@@ -26,6 +26,8 @@ export const MCP_TOOLS: McpToolDef[] = [
         at: { type: "string", description: "Crop x,y,w,h" },
         focus: { type: "string", description: "Auto 2x crops: head,feet,torso,center" },
         scale: { type: "number", description: "Integer pixel scale" },
+        bg: { type: "string", description: "Background matte #hex" },
+        labels: { type: "boolean", description: "Row/cell labels" },
         vs: { type: "string", description: "Baseline git rev, file, or dir" },
         diff: { type: "boolean", description: "Include red pixel-diff row" },
         gif: { type: "boolean", description: "Render animated GIF" },
@@ -139,6 +141,8 @@ function buildToolArgv(name: string, args: Record<string, unknown>): string[] {
     if (args.at) argv.push("--at", String(args.at));
     if (args.focus) argv.push("--focus", String(args.focus));
     if (args.scale !== undefined) argv.push("--scale", String(args.scale));
+    if (args.bg) argv.push("--bg", String(args.bg));
+    if (args.labels) argv.push("--labels");
     if (args.vs) argv.push("--vs", String(args.vs));
     if (args.diff) argv.push("--diff");
     if (args.gif) argv.push("--gif");

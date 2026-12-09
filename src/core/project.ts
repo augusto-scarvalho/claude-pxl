@@ -421,6 +421,18 @@ export class Project implements BuildCtx {
   binHook?: (path: string) => Uint8Array;
   model3dHook?: (path: string, opts?: Record<string, unknown>) => Splats;
   model3dLoadHook?: (path: string, opts?: Record<string, unknown>) => Model3DSource;
+  private model3dCache = new Map<string, Model3DSource>();
+  /** Load and cache an external 3D model source by path + up axis so per-frame `c.model3d(path)` parses once. */
+  loadModel3d(path: string, opts?: Record<string, unknown>): Model3DSource {
+    if (!this.model3dLoadHook) throw new PxError("model3d(path) needs an art file on disk");
+    const key = `${path}|${opts?.up ?? ""}`;
+    let cached = this.model3dCache.get(key);
+    if (!cached) {
+      cached = this.model3dLoadHook(path, opts);
+      this.model3dCache.set(key, cached);
+    }
+    return cached;
+  }
   /** Set by a loader to support { png } and use("x.png"): the decoded image, path relative to the art file. */
   pngHook?: (path: string) => Img;
   /** Set by a loader for { frozen }: a path relative to the art file, absolute, and whether a file is there. */
@@ -2283,6 +2295,8 @@ export class Project implements BuildCtx {
         const loc = this.callerLoc();
         // stamp(name, { beside: [...] }): placed by its relation alone, at no offset
         if (name === "stamp" && isPlainObject(args[1])) args = [args[0], 0, 0, args[1], ...args.slice(2)];
+        // relight({ light, reach, ... }): allow omitting the optional region argument
+        if (name === "relight" && isPlainObject(args[0])) args = [undefined, args[0], ...args.slice(1)];
         try {
           checkArgs(name, args);
           const o = name === "mesh" ? args[3] : name === "surface" || name === "voxels" || name === "volume" || name === "splats" || name === "draw3d" ? args[1] : args[args.length - 1];
@@ -2314,8 +2328,8 @@ export class Project implements BuildCtx {
     // model3d("model.glb" | handle, opts): render static or animated/skinned .glb/.obj/.stl directly to pixel art (+ _n.png + _e.png)
     const resolveModelSrc = (src: unknown, opts: Record<string, unknown>, loc?: string): Model3DSource | Model3DMesh => {
       if (typeof src === "string") {
-        if (!this.model3dLoadHook) throw new PxError("model3d(path) needs an art file on disk", loc);
-        return this.model3dLoadHook(src, opts);
+        try { return this.loadModel3d(src, opts); }
+        catch (e) { throw wrap(e).within("model3d", loc); }
       }
       if (src && typeof src === "object" && ("__model3d" in src || ("verts" in src && "tris" in src))) return src as Model3DSource | Model3DMesh;
       throw new PxError('model3d("model.glb" | handle, { clip?, heading?, pitch?, scale?, mats?, palette?, vote?, normals?, emit?, outline? })', loc);

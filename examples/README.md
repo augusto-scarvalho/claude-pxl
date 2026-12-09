@@ -6,6 +6,8 @@ read the lines you need, not the whole file; `pxl help <op>` shows where each op
 | File | Read it for |
 |---|---|
 | `basics.px.js` | the starter: `mx` + `outline`, `base`/`swap`, parts, `sheet` |
+| `craft_and_life.px.js` | 2D craft & living atmosphere showcase: `form` (post-`mx` cel shading), `inner` + `followInk` swap, `outlineHoles: false`, `blob()`, scoped `deform()`, `isobox()` + `iso()`, `timeOfDay()`, `critters()`, `groundMarks()` |
+| `sanctuary_3d.px.js` | floating astral sanctuary: `mesh()` + analytical 3D SDF `surface()` (`frustum`, `torus`, `lathe`, `noise`, shadows, AO) + dual animated 3D `volume()` mist & plasma plume + `post()` UnrealBloom (`sanctuary_hd`, great with `--gpu`) |
 | `platformer.px.js` | a tileset laid out as a level: `tilemap`, `group` variety, tile `sheet`, `include` |
 | `topdown.px.js` | overhead RPG island: corner-tile shore generated in code, `scatter`, cast shadows |
 | `topdown_hero/` | a top-down game character in four directions (topdown16's hero and base body): a `rig3d()` chibi seen from 45 degrees, judged first as flat blocks, dressed by `dress()`, the head modeled and its face painted (`views()`); idle, walk, run and a sword attack with crisp smears, foot, hurt and hit boxes, a tagged `sheet`; others made from him by `hero.character()` |

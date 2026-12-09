@@ -177,9 +177,11 @@ export function polyBounds(pts: number[]): { x0: number; y0: number; x1: number;
   return { x0, y0, x1, y1 };
 }
 
-/** "abc" or ["a", "b", "c"] -> list of color specs. */
+/** "abc", "#rrggbb", or ["a", "#rrggbb"] -> list of color specs. */
 export function colorList(cols: string | string[]): string[] {
-  return Array.isArray(cols) ? [...cols] : [...cols];
+  if (Array.isArray(cols)) return [...cols];
+  if (/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(cols)) return [cols];
+  return [...cols];
 }
 
 /** Glob with "*" -> RegExp. */

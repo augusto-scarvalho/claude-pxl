@@ -625,6 +625,8 @@ export class Canvas {
 
   /** Banded gradient through colors with dithered seams. dir "v" (default) or "h"; soft 0..1. */
   grad(x: number, y: number, w: number, h: number, colors: string | string[], dir: "v" | "h" | "r" = "v", soft = 0.5, seam: "dither" | "lines" = "dither"): void {
+    if (typeof dir === "string" && dir.startsWith("#"))
+      throw new PxError(`grad: pass multiple "#hex" colors as an array: grad(x, y, w, h, [${JSON.stringify(colors)}, ${JSON.stringify(dir)}], dir?), not separate arguments`);
     const cols = colorList(colors).map((c) => this.color(c));
     const n = cols.length;
     if (!n) throw new PxError("grad needs at least one color");
@@ -1434,8 +1436,10 @@ export class Canvas {
     drawSplats(this as unknown as SurfaceCanvas, set, this.in3d(opts));
   }
 
-  /** External 3D model (.glb, .obj, .stl — static or animated/skinned) rasterized directly to pixel art with depth, normals (_n.png), and emission (_e.png). */
+  /** External 3D model (.glb, .obj, .stl — preloaded via `model3d.load(...)`) rasterized directly to pixel art with depth, normals (_n.png), and emission (_e.png). */
   model3d(src: Model3DSource | Model3DMesh, opts: Model3DRenderOpts = {}): void {
+    if (typeof src === "string")
+      throw new PxError(`c.model3d(${JSON.stringify(src)}): load 3D models at the top of the file so pxl caches and watches them — use \`const m = model3d.load(${JSON.stringify(src)})\` then \`c.model3d(m, opts)\`, or top-level \`model3d(${JSON.stringify(src)}, opts)\``);
     drawModel3d(this as unknown as SurfaceCanvas & { pal: Palette; frame?: number; frames?: number; phase?: number; t?: number }, src, opts);
   }
 
@@ -1556,7 +1560,11 @@ export class Canvas {
    * come from the light direction, so with the default top-left light a top edge gets +1, a left
    * edge +0.5, a bottom edge -1, a right edge -0.5 (rounded). Pixels on no ramp are left alone.
    */
-  relight(where?: Region, opts: RelightOpts = {}): void {
+  relight(where?: Region | RelightOpts, opts: RelightOpts = {}): void {
+    if (where && typeof where === "object" && !Array.isArray(where)) {
+      opts = where as RelightOpts;
+      where = undefined;
+    }
     // drawn mirrored (a twin), x runs the other way: the light keeps its place in the picture
     const [lx0, ly] = opts.light ?? [-0.5, -1], lx = this.mirrored ? -lx0 : lx0, reach = Math.max(1, Math.floor(opts.reach ?? 1)), strength = opts.strength ?? 1;
     const ramps = opts.ramps ?? [...this.pal.ramps];
