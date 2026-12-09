@@ -1951,7 +1951,51 @@ See [docs/mounts-improvements.md](docs/mounts-improvements.md) and [docs/perf-no
   - **Wave 14 (`169d7c0`)**: Empirical `SHADER_F64` probe (`probeGpuF64()`: Naga 24 executes `f64` arithmetic/sqrt on Vulkan NVIDIA but rejects `f64` transcendentals per SPIR-V `GLSL.std.450`), `pxl serve --gpu` warm persistence + multi-pose batching across reloads, and `@pxl/gpu-<platform>-<arch>` prebuild packaging (`scripts/pack-gpu.js`, `npm run pack:gpu`, auto-discovery in `resolveAddonPath()`).
   - **Wave 15**: GPU `SunMap` shadow-map rasterizer (`sun_raster` in VRAM with lazy CPU hydration for downstream `surface()`/`volume()`), procedural `M.texture` auto-bake into `tex_ramps` (unlocking 484-frame 1080p `graveyard_hd`: **41.6 s** total / 30.7 ms/f `mesh` + 4.9 ms/f VRAM-chained `post`, 100% ≤ 2 LSB), and `gpuMesh` threshold lowered to 48k px (covering 320×180 scenes).
   - **Wave 16**: Byte-identical GPU+Rust GIF encoder (`gif.rs` + `gif_kmeans_assign` + `gif_index_frame` + native Rust ordered scan, `medianCut`, deltas & LZW: **14.5×** on 960×540×8f, `plaza_hd` 1080p×16f down to **790 ms** profile / `1.41 s` wall!).
-  - **Wave 17**: Zero-allocation `ViewCam.rayInto()` in `surface.ts` (`sdf/world` 48f down to **2.3 s** profile, **3.6×** vs CPU), fast opacity scan in `output.ts`, and `pxl --gpu-list` adapter listing flag.
+  - **Wave 17 (`f667a83`)**: Zero-allocation `ViewCam.rayInto()` in `surface.ts` (`sdf/world` 48f down to **2.3 s** profile, **3.6×** vs CPU), fast opacity scan in `output.ts`, and `pxl --gpu-list` adapter listing flag.
+  - **Agent CPU/GPU guidance & extreme benchmarks (`586b161`, `d44f421`)**: software-only `DeviceType::Cpu` auto-selection guard in `gpu.rs`, `--gpu`/`--gpu-adapter` on `shot`/`describe` `USAGE`, `recommended:` verdict in `pxl --gpu-list` (exit 0 without addon), hardware-aware `--profile` hints + SDF fallback reasons, dedicated `### GPU acceleration` (`pxl help gpu`), trimmed `SKILL.md` (`13,714` chars), extreme 4-scene CPU vs dual-GPU benchmark matrix in `docs/perf-notes.md` (up to **16.7×** on 1080p×24f HD-2D), and HD `lighting({ cell: 2..4, smooth: true })` guidance in `lighting.md`/`reference.md`.
+
+## Ecosystem Research Ideas (2026-12)
+
+High-ROI ideas extracted from auditing 20 external 3D, pixel-art, motion, and agent-tooling projects (strictly keeping `pxl`'s zero-ML, deterministic code-as-art core — external neural generators stay upstream via standard `.glb`/`.ply`/`.bvh`/`.png` imports):
+
+### High ROI (Next candidate waves)
+
+- [ ] **Pixel-Art Splats v2 on GPU** *(inspired by `cobanov/pixelart-gaussiansplat` & `shapeshift-labs-ink-studio`)*:
+  - **2×2 supersampling + palette majority vote (`splats(..., { vote: true })`)**: render hard surfel discs at 2× art resolution and vote per 2×2 block so edges between materials never bleed into dirty intermediate colors (fast in `passes.wgsl`).
+  - **Two-sided foliage translucency (`leaf: true` on 3D materials)**: light leaves/petals/thin cloth from both sides with 50% shadow attenuation so 3D canopies stay luminous instead of turning into dark blobs.
+  - **OKLab hue-locked ramp snapping + self-colored outlines (`outline: "self"`)**: penalize hue drift in OKLab when snapping shaded colors/imported SH splats, and step silhouette pixels 1–2 shades darker along their own ramp (auto-selout in 3D).
+  - **Direct `.glb` → surfel splat sampling (`sdf.splats("model.glb")`)**: scatter surfels across imported mesh triangles (including rigged/animated clips) to render external 3D models through the GPU splats pipeline.
+- [ ] **Deterministic Animation, Motion & Flicker Gate in `pxl check` + `shot`** *(inspired by `enoch3712/spine-hero-skill`, `Sunghwan0112/spritecast`, `shapeshift-labs-ink-studio`)*:
+  - **Motion gate (`pxl check --motion`)**: zero-LLM checks measuring **foot-sliding** during stance contact, **loop closure** delta (last frame → frame 0 centroid/bbox seam), and unintended bbox overflow.
+  - **Flicker / pixel-boil detector**: scan consecutive frames for high-frequency `A ↔ B` strobe/boiling pixels (from 3D edges or flickering lights) and attribute offending light/effect sources.
+  - **8-direction head-size consistency check**: compare head width/height above the neck line across compass headings (`n..nw`) in turnaround families and warn if any diagonal shrinks/grows beyond tolerance.
+  - **Auto 2× close-up inspection (`pxl shot --focus head,feet`)**: append 2× zoomed foot-contact and head/face crops alongside contact sheets without manual `--at` math.
+  - **Timing-only `beats.json` extraction in `pxl study`**: extract anticipation/impact/hold/recovery beat timings from reference clips without tracing pixels.
+- [ ] **Pairwise 3D Assembly Contact Graph & Geometric Queries in `world3d`** *(inspired by `wrong-nebula/sculta`)*:
+  - Classify nearby `world3d` part pairs in `pxl check` as `INTERSECTING`, `CONTACT`, `NEAR_GAP` (floating props a few cm off the floor/table), or `DISJOINT`, emitting **0 extra tokens on clean builds**.
+  - Expose deterministic DSL queries `clearance(partA, partB)` (minimum 3D distance) and `section(part, z)` (horizontal cross-section area/bounds) for cleaner `expect3d` rules and collision-free placement.
+- [ ] **Native `.glb` (Static & Animated) → Pixel Art in DSL + GPU** *(inspired by `GodotPixelRenderer`, `DreamMixGames` / 80.lv, `TRELLIS-Studio`, `Charakuru`, `LATO.2`)*:
+  - Extend `src/node/model3d.ts` + `mesh_raster.wgsl` so `.px.js` files can render external static or skeletal-animated `.glb`/`.gltf` assets directly into pixel-art sprites, 8/16/32-direction turnarounds, or HD-2D `mesh()` scenes with locked palette ramps, albedo, normal maps (`_n.png`), and emission (`_e.png`) — bridging upstream AI/Blender/Sculta 3D tools into `pxl` with zero ML inside `pxl`.
+
+### Medium ROI (Ergonomics, Scene Life & Engine Integrations)
+
+- [ ] **Combat & Rig Ergonomics in `rig3d` / `lib/characters/kit.px.js`** *(inspired by `spritecast`, `NVlabs/motionbricks`, `NVIDIA Kimodo`, `NVlabs/USDCraft`)*:
+  - **Combo chaining + foot grounding**: helper to blend the ending pose of move A into the start of move B while pinning the planted foot (`z = 0`), plus separating root trajectory from body pose to eliminate foot-skating.
+  - **Auto-release projectile metadata**: detect peak hand-socket velocity frame (`until: "auto"`) and emit `{ releaseFrame, pos, vel }` in sheet JSON for game engines to spawn projectiles accurately.
+  - **Pose stress-test (`kit.stressTest(partSpec)`)**: auto-render any new headwear/garment/weapon across 6 extreme poses (`idle`, `walk`, `highkick`, `uppercut`, `crouch`, `mount`) and flag clipping/gaps in one command.
+  - **Scalp/shoulder-anchored hair & capes** *(principle from `SAFE-Hair`)*: anchor procedural 3D hair/cloak strands to canonical skull/shoulder roots with torso collision bounds so they never clip through the chest across 8 headings.
+  - **Optional `.bvh` / skeleton JSON → `rig3d` `Pose` importer**: lightweight pure-Node converter letting external mocap or Kimodo/MotionBricks trajectories drive `rig3d` keyframes.
+- [ ] **Persistent Ground Consequences & Living Atmosphere** *(inspired by `shapeshift-labs-ink-studio`, `invertedworld/coast`)*:
+  - **Accumulated ground marks**: persistent footprints, weapon drags, or scorch marks carried across frames of a loop in `mesh()` / 2D scenes.
+  - **Looping ambient fauna (`critters()`)**: compact looping primitive (`butterfly`, `bird`, `firefly`, `fish`) matching `clouds()` and `plume()`.
+  - **Parametric `timeOfDay(t)` lighting preset** (`0..1` dawn → noon → dusk → night): returns coherent `{ light, sun, sky, fog, ambient }` bundles to relight any 2D or HD-2D scene in one line.
+- [ ] **Multi-Axis Compare Metrics, Engine Exporters & Agent Workflow Polish** *(inspired by `gokayfem/image-to-sculpt`, `arjun988/blender-skills`, `neokrasav4ik/aibrush`, `OmniFabric`)*:
+  - **`pxl compare --metrics`**: report independent measurements (silhouette IoU, chamfer/outline distance, height/width band ratios, palette delta) instead of a single collapsed score; optional 3D build-step timelapse export.
+  - **Godot `.tres` exporter (`sheet(..., { format: "godot" })` / `pxl build --godot`)**: emit ready-to-use `SpriteFrames` / `AtlasTexture` resources linking frames, tags, FPS, pivots, and `_n.png` normal maps.
+  - **Ultra-compact optional MCP server** *(inspired by `sculta`)*: expose 4–5 fused tools (`shot`, `describe`, `check`, `inspect`, `edit`) under ~1,000 schema tokens for MCP-first agents.
+  - **Sprite "delighting" heuristic on PNG import** *(principle from `OmniFabric`)*: optional flat-albedo normalization when importing shaded references before running `relight()` / `lighting()`.
+  - **Anti-metric-hacking art heuristics in `docs/agents.md`** *(inspired by `aibrush`)*: remind agents to prototype 2–3 variants on small fragments (`--at`) side by side before painting full scenes, treat metrics as confirmation rather than a substitute for visual critique, and list current flaws explicitly before finishing.
+
 
 
 
