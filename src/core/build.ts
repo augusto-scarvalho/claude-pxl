@@ -3,7 +3,7 @@
 import { Canvas, FACING, type Placed, type Placement, type Resolver, betweenKey, frameStart } from "./canvas.ts";
 import { type Color, MIXES, TRANSPARENT, oklab, pack, toHex } from "./color.ts";
 import { PxError, wrap } from "./errors.ts";
-import { Img, type Lamp, mapPoints, moveBoxes, parseBlob } from "./image.ts";
+import { Img, type Lamp, clearVram, mapPoints, moveBoxes, parseBlob } from "./image.ts";
 import { reduceEdges } from "./vision.ts";
 import { applyGlow } from "./glow.ts";
 import { applyLighting } from "./light.ts";
@@ -434,6 +434,7 @@ export function buildAsset(ctx: BuildCtx, def: AssetDef, seed: number, trace?: T
       if (opts.sizes) return;
       const o = postAt((args[0] ?? {}) as PostOpts, main.k);
       applyPost(base, o, o.fog ? pal.resolve(o.fog.color) : null, pal, main.frame);
+      clearVram(base);
       snap?.("post", loc);
       return;
     }
@@ -441,6 +442,7 @@ export function buildAsset(ctx: BuildCtx, def: AssetDef, seed: number, trace?: T
       const go = (args[1] ?? {}) as GlowOpts;
       const gOpts = main.k > 1 && !go.px && go.pixel === undefined ? { ...go, pixel: main.k } : go;
       base.data.set(applyGlow(base, args[0] as Parameters<typeof applyGlow>[1], gOpts, pal, keyed()).data);
+      clearVram(base);
       snap?.("glow", loc);
       return;
     }
@@ -454,6 +456,7 @@ export function buildAsset(ctx: BuildCtx, def: AssetDef, seed: number, trace?: T
     trace?.record("light map", loc, lit.map);
     const before = preLight ? keyed() : base.data.slice();
     base.data.set(lit.img.data);
+    clearVram(base);
     preLight = { before, after: base.data.slice() };
     base.lamps = undefined; // consumed: stamping this lit asset elsewhere doesn't light twice
     snap?.("lighting", loc);
@@ -527,6 +530,7 @@ export function buildAsset(ctx: BuildCtx, def: AssetDef, seed: number, trace?: T
     }
     if (!l.opts.hidden) {
       blend(base, limg, l.opts, pal, (msg) => ctx.warn?.(msg, l.loc));
+      clearVram(base);
       if (l.opts.solid || l.opts.wall) {
         const m = l.opts.solid ? (solid ??= new Uint8Array(base.data.length)) : (wall ??= new Uint8Array(base.data.length));
         for (let i = 0; i < m.length; i++) if (limg.data[i] !== TRANSPARENT) m[i] = 1;

@@ -14,6 +14,8 @@ pub struct GpuContext {
   pub post_pipes: crate::post::PostPipelines,
   pub vol_pipes: crate::volume::VolumePipelines,
   pub sdf_pipes: crate::sdf::SdfPipelines,
+  pub mesh_pipes: crate::mesh::MeshPipelines,
+  pub passes_pipes: crate::passes::PassesPipelines,
 }
 
 static CTX: Mutex<Option<GpuContext>> = Mutex::new(None);
@@ -212,6 +214,8 @@ pub fn init_gpu(
   let post_pipes = crate::post::PostPipelines::new(&device, pc);
   let vol_pipes = crate::volume::VolumePipelines::new(&device, pc);
   let sdf_pipes = crate::sdf::SdfPipelines::new(&device, pc);
+  let mesh_pipes = crate::mesh::MeshPipelines::new(&device, pc);
+  let passes_pipes = crate::passes::PassesPipelines::new(&device, pc);
   let compile_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
   // Persist pipeline cache immediately after creating pipelines
@@ -244,6 +248,8 @@ pub fn init_gpu(
     post_pipes,
     vol_pipes,
     sdf_pipes,
+    mesh_pipes,
+    passes_pipes,
   };
   *CTX.lock().map_err(|_| "GPU mutex poisoned".to_string())? = Some(ctx);
   Ok(report)
@@ -255,6 +261,115 @@ pub fn with_ctx<R, F: FnOnce(&GpuContext) -> Result<R, String>>(f: F) -> Result<
     .as_ref()
     .ok_or_else(|| "GPU not initialized: call init() first".to_string())?;
   f(ctx)
+}
+
+/// Empirically probe whether wgpu/Naga accepts `f64` in WGSL on the active device.
+pub fn probe_f64(ctx: &GpuContext) -> (bool, String) {
+  let dev_has = ctx.device.features().contains(wgpu::Features::SHADER_F64);
+  if !dev_has {
+    return (false, "device lacks Features::SHADER_F64".to_string());
+  }
+  const TEST_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(1)
+fn main() {
+  let v: vec3<f64> = vec3<f64>(f64(1.0), f64(1.0e-12), f64(2.0));
+  let s: f64 = sqrt(dot(v, v)) + floor(v.z) + clamp(abs(v.x), f64(0.0), f64(2.0));
+  let diff: f64 = (f64(1.0) + f64(1.0e-11)) - f64(1.0);
+  out[0] = f32(diff * f64(1.0e11));
+  out[1] = f32(s);
+}
+"#;
+  const TEST_TRIG_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(1)
+fn main() {
+  let a: f64 = sin(f64(1.0));
+  out[0] = f32(a);
+}
+"#;
+  ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+  let module = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    label: Some("pxl-f64-probe"),
+    source: wgpu::ShaderSource::Wgsl(TEST_WGSL.into()),
+  });
+  let pipe = ctx.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    label: Some("pxl-f64-probe-pipe"),
+    layout: None,
+    module: &module,
+    entry_point: Some("main"),
+    compilation_options: Default::default(),
+    cache: None,
+  });
+  if let Some(err) = pollster::block_on(ctx.device.pop_error_scope()) {
+    return (false, format!("{err}"));
+  }
+  // Execute the shader and verify real 64-bit precision (1.0 + 1e-11 - 1.0 == 1e-11, which is 0 in f32!)
+  let out_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+    label: Some("f64-probe-out"),
+    size: 16,
+    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+    mapped_at_creation: false,
+  });
+  let stg_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+    label: Some("f64-probe-stg"),
+    size: 16,
+    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+    mapped_at_creation: false,
+  });
+  let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+    label: Some("f64-probe-bg"),
+    layout: &pipe.get_bind_group_layout(0),
+    entries: &[wgpu::BindGroupEntry {
+      binding: 0,
+      resource: out_buf.as_entire_binding(),
+    }],
+  });
+  let mut enc = ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+    label: Some("f64-probe-enc"),
+  });
+  {
+    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+      label: Some("f64-probe-pass"),
+      timestamp_writes: None,
+    });
+    pass.set_pipeline(&pipe);
+    pass.set_bind_group(0, &bg, &[]);
+    pass.dispatch_workgroups(1, 1, 1);
+  }
+  enc.copy_buffer_to_buffer(&out_buf, 0, &stg_buf, 0, 16);
+  ctx.queue.submit(Some(enc.finish()));
+  match read_buffer::<f32>(&ctx.device, &stg_buf, 2) {
+    Ok(vals) => {
+      let ok = (vals[0] - 1.0).abs() < 1e-3;
+      // Also probe f64 transcendentals (SPIR-V GLSL.std.450 forbids f64 sin/cos/atan2)
+      ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+      let m2 = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("pxl-f64-trig-probe"),
+        source: wgpu::ShaderSource::Wgsl(TEST_TRIG_WGSL.into()),
+      });
+      let _p2 = ctx.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("pxl-f64-trig-pipe"),
+        layout: None,
+        module: &m2,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+      });
+      let trig_note = match pollster::block_on(ctx.device.pop_error_scope()) {
+        None => "trig(f64): supported".to_string(),
+        Some(err) => format!("trig(f64): unsupported ({})", err.to_string().lines().next().unwrap_or("")),
+      };
+      (
+        ok,
+        format!(
+          "wgpu/Naga WGSL f64 arithmetic/sqrt executed on GPU ((1+1e-11-1)*1e11 = {:.6}); {}",
+          vals[0], trig_note
+        ),
+      )
+    }
+    Err(e) => (false, format!("f64 probe readback failed: {e}")),
+  }
 }
 
 pub fn shutdown_gpu() -> Result<(), String> {
@@ -271,6 +386,7 @@ pub fn shutdown_gpu() -> Result<(), String> {
     }
     drop(ctx);
   }
+  crate::passes::reset_scratch();
   Ok(())
 }
 

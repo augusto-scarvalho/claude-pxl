@@ -307,34 +307,53 @@ hash before it loaded; Node itself has no GPU interface).
 ## Optional GPU acceleration with Rust `wgpu` (2026-12)
 
 Revisited on the desktop (i7-13700K, RTX 5070 Ti 16 GB + RTX 3090 24 GB) with an optional Rust `wgpu` N-API addon
-(`native/pxl-gpu/`, enabled only with `--gpu` / `--gpu-adapter` or `PXL_GPU=1`, built via `npm run build:gpu`).
-Three structural changes resolved all 2026-11 Dawn/DX12 blockers:
-1. **Static shaders + disk `VkPipelineCache`:** 17 fixed WGSL compute pipelines (`post.wgsl`, `volume.wgsl`, `sdf.wgsl`)
-   compiled once and cached on disk (~318 KB). Warm init + compile dropped from 2.4–3.6 s/pose to **~72 ms once per process**
-   (11–16 ms compile), with clean shutdown and zero exit crashes.
-2. **Vertical A (`post()` and `volume()`):** Directly targets single-threaded HD-2D 1920×1080 scenes that `workers.ts`
-   cannot parallelize.
-3. **Vertical B1 (static SDF bytecode VM + 2D `(h, a)` `j.sweep` LUT):** Zero dynamic shader compilation; supports all
-   analytical primitives, booleans with grouped AABB skipping, transforms/deforms, bit-exact `lattice` `fbm3`, and `rig3d`
-   `j.sweep()` via bilinear `33×64` LUTs (computing both hit `t` and 4-tap tetrahedron normals on GPU). Trees containing
-   arbitrary non-sweep `sdf.field()` closures fall back cleanly to CPU (3D grid approximation aliased 0.7 px thin shells
-   at 3.8° normal error and is not used).
+(`native/pxl-gpu/`, enabled only with `--gpu` / `--gpu-adapter` or `PXL_GPU=1`, built locally via `npm run build:gpu`
+or auto-discovered from optional `@pxl/gpu-<platform>-<arch>` prebuild packages produced by `npm run pack:gpu`).
+Three structural changes resolved all 2026-11 Dawn/DX12 blockers, followed by Waves 10–14 expanding coverage across the
+entire 2D/3D render pipeline:
+1. **Static shaders + disk `VkPipelineCache`:** Fixed WGSL compute pipelines (`post.wgsl`, `volume.wgsl`, `sdf.wgsl`,
+   `mesh_raster.wgsl`, `mesh_shade.wgsl`, `passes.wgsl`) compiled once and cached on disk. Warm compile takes **17–20 ms**
+   (adapter init 370–610 ms once per process, kept warm across `pxl serve --gpu` reloads with zero re-init).
+2. **HD-2D `mesh()` + `post()` VRAM chaining + `Img.scale()` (Waves 9 & 12):** 16×16 tile-binned compute rasterizer +
+   face/contact-shadow/3D-billboard-sprite shader (`mesh_raster.wgsl`, `mesh_shade.wgsl`) latches `rgba`, `depth`, and
+   `emit` directly into `PostScratch` VRAM (`WeakMap<Img, number>` `vramResident`, zero own-property impact on `store.ts`),
+   skipping the 18 MB CPU→GPU upload and `pack_emit` pass into `post()`. Memoizing `img.scale(K)` per unique placed sprite
+   in `mesh.ts` and speeding up row-duplication in `Img.scale()` also cut `plaza_hd` CPU time from 13.8 s to 7.7 s.
+3. **Static SDF bytecode VM + GPU shading prep + multi-pose batching (Waves 9–11):** Zero dynamic shader compilation;
+   `sdf.wgsl` computes hit `t`, 4-tap tetrahedron normals, self-shadow `blocks()` rays, 3-tap `ao()`, and perspective
+   ground cast shadows in one dispatch, with a 64-entry `C.key` LRU bytecode cache (`WeakMap<Compiled>` for impure sweeps).
+   `Project.preMarchAssets()` and `drawWorld()` batch up to 128 traces / 512k rays across `rig3d` poses, `world3d` parts,
+   `writeOutputs`, `packedSheet`, `checkProject`, and `serve` reloads (bypassing the 4,096-cell per-trace threshold).
+4. **2D lighting, glow, and 3DGS splats (Wave 13):** `passes.wgsl` accelerates full-res `applyLighting()` (bilinear grid
+   + per-source normal-map `relief`), coarse-tile-masked `applyGlow()` (gather + screen-blend composite or ramp weights),
+   and 16×16 tile-binned front-to-back `drawSplats()` (`M ≤ 16`, multi-material + SH RGB + depth occlusion).
+5. **Empirical `SHADER_F64` probe (Wave 14):** Probed via `probeGpuF64()` on `wgpu 24` / Naga 24 + Vulkan NVIDIA
+   (`RTX 5070 Ti` & `RTX 3090`, both report `Features::SHADER_F64 = true`; DX12 and Intel UHD 770 report `false`).
+   Naga 24 compiles and executes real 53-bit IEEE 754 `f64` arithmetic, `vec3<f64>`, `sqrt`, `dot`, `floor`, `clamp`, and
+   `abs` (`(1 + 1e-11 - 1) * 1e11 == 1.000000`), **but rejects `f64` transcendentals (`sin`/`cos`/`atan2`/`pow`) with a
+   Validation Error** (matching SPIR-V `GLSL.std.450`), and GeForce FP64 throughput is 1/64th FP32. Since `f32` SDF
+   achieves ≥99.9% exact pixel parity under isolated `gpu:wgpu-v1` cache keys, SDF remains `f32`.
 
-Alternating CPU vs GPU measurements on real assets (end-to-end including serialization, LUT sampling, upload, and readback):
+End-to-end CLI & pass benchmarks on desktop (i7-13700K, `--no-cache --profile`, 2026-12):
 
 | workload | CPU (i7-13700K) | RTX 5070 Ti (Vulkan) | RTX 3090 (Vulkan) | parity |
 |---|---:|---:|---:|---|
-| `plaza_hd` 1080p `post()` (fog + DoF + bloom + vig) | 152–166 ms/f | **9.2–14.1 ms/f** (11–18×) | **15.6 ms/f** (10.7×) | 99.999% exact, 100% ≤1 LSB |
-| `graveyard_hd` 1080p `post()` | 110–124 ms/f | **14.4 ms/f** (7.6–8.6×) | **16.5 ms/f** (7.0×) | 99.999% exact, 100% ≤1 LSB |
-| `plaza_hd` 1080p FULL (+ UnrealBloom5, sharpen, LUT16, grain) | 415–471 ms/f | **17.0–29.2 ms/f** (16–24×) | **31.1 ms/f** (14.1×) | 99.997% exact, MAE 0.0000 |
+| `plaza_hd` 1080p × 16f CLI build (`mesh` + `post`) | 7.7 s (13.8 s pre-W12) | **1.7 s** profile / 2.57 s wall (`mesh` 335 ms, `post` 51 ms, 17 VRAM-chained) | **1.7 s** profile / 2.51 s wall (`mesh` 349 ms, `post` 55 ms, 17 VRAM-chained) | 99.95% ≤1 LSB, 99.999% ≤2 LSB, 0 depth/emit diff |
+| `sdf/world` 48f CLI build (`surface` + `volume` + `splats`) | 8.2 s (8.35 s wall) | **3.2 s** profile / 3.89 s wall (`sdf` 50 batches / 2.27M rays in 424 ms, `vol` 218 ms, 100 cache hits) | **3.5 s** profile / 4.13 s wall (`sdf` 667 ms, `vol` 212 ms, 100 cache hits) | >99.9% exact |
+| `lib/characters/hero.px.js` (12 anims / 155 builds) | 983 ms (1.11 s wall) | **933 ms** (`sdf` 7 batches / 66 traces in 36 ms, 433 MB RAM) | **948 ms** (`sdf` 7 batches / 66 traces in 38 ms) | >99.9% exact |
+| `lib/characters/kit.px.js` `pxl check` (232 builds / 144 poses) | 577 ms (700 ms wall) | **466 ms** (`sdf` 7 batches / 112 traces in 59 ms, 411 MB peak RAM) | **481 ms** (`sdf` 7 batches / 112 traces in 61 ms) | >99.9% exact |
+| `applyLighting()` 1024×576 (normal maps + 10 lamps + sky) | 177 ms | **29.6–43.8 ms** total (**4 ms** GPU kernel, **6×**) | **30.4 ms** total (**4.5 ms** GPU kernel, **5.8×**) | 99.999% exact, 100% ≤1 LSB |
+| `applyGlow()` 1024×576 (multi-color `r: 18` + `keep`) | 24–34 ms (42 ms pre-W13) | **12.5 ms** total (**2 ms** GPU kernel) | **12.6 ms** total (**2.2 ms** GPU kernel) | **100.000% bit-exact** |
+| `drawSplats()` 480×480 (6,033 multi-mat splats + depth) | 205 ms | **27.7 ms** total (**6–8 ms** GPU raster, **7.4×**) | **26.3 ms** total (**6.6 ms** GPU raster, **7.8×**) | **100.000% bit-exact** (SH 99.998% exact, 100% ≤1 LSB) |
+| `plaza_hd` 1080p `post()` standalone (fog+DoF+bloom+vig) | 152–166 ms/f | **9.2–14.1 ms/f** (11–18×) | **15.6 ms/f** (10.7×) | 99.999% exact, 100% ≤1 LSB |
 | `graveyard_3d` `MIST_3D` `volume()` (128×117×11, 123k rays) | 52–58 ms | **2.77 ms** (20.9×) | **9.11 ms** (5.7×) | 100.000% tone match |
-| `sdf/world` `volume()` mist+smoke (320×180) | 7.8–10.9 ms | **1.00–1.44 ms** (7.7×) | **2.86 ms** (3.0×) | 100.000% tone match |
-| `sdf/world` `surface()` 1 frame (23.6k rays, 1t / 6t) | 33.1 / 39.1 ms | **2.11 ms** (15.7× / 18.5×) | **11.9 ms** (2.8× / 3.5×) | 100.000% hit & 4-tone |
-| `sdf/world` `surface()` 6-frame batch (141k rays, 1t / 6t) | 192 / 113 ms | **7.45 ms** (25.8× / 15.2×) | **33.9 ms** (5.9× / 4.5×) | 100.000% hit & 4-tone |
-| `haldor_fighter` 32-frame batch sweep-only (279k rays, 1t / 6t) | 1500 / 1046 ms | **45.5 ms** (33.0× / 23.0×) | **102.6 ms** (14.7× / 9.9×) | 99.999% hit, 0.32°, 99.78% px |
-| `character_kit` 1 tiny pose (117 rays) vs 256-pose batch (73.7k) | 0.09 / 387 ms | 0.28 ms (0.3×) / **18.3 ms** (21.2×) | 0.25 ms / **32.9 ms** (12.4×) | 100.000% hit & 4-tone |
+| `haldor_fighter` 32f sweep batch (279k rays, 1t / 6t) | 1500 / 1046 ms | **45.5 ms** (33.0× / 23.0×) | **102.6 ms** (14.7× / 9.9×) | 99.999% hit, 0.32°, 99.78% px |
 
-Disk build and trace cache keys (`src/node/store.ts`) include `gpu:wgpu-v1` whenever `--gpu` is active so GPU outputs never mix with CPU golden caches. Multi-pose batching across `Project`/`rig3d` remains a natural next phase for small-sprite libraries (`character_kit`).
+Note on WGSL portability: Naga 24 / Vulkan NVIDIA lowers `u32(((a % m) + m) % m)` on negative `i32` `a` with non-power-of-2
+`m` as unsigned `u32(a) % u32(m)`. All tiled texture and dithering shaders use float Euclidean modulo (`pos_mod_f`) or
+unsigned bitmasks (`& 3u`) instead of signed `%`.
+
+Disk build and trace cache keys (`src/node/store.ts`) include `gpu:wgpu-v1` whenever `--gpu` is active so GPU outputs never mix with CPU golden caches.
 
 ## The live viewer and the normals
 

@@ -12,6 +12,35 @@ import { type Clock, Density, STILL, Sdf, type V3, article, compile, compileDens
 import { type SurfaceCanvas, type SurfaceView, clockOf, partIndex, slab, viewOf } from "./surface.ts";
 import { bayer, hash, once } from "./util.ts";
 
+export interface GpuSplatArgs {
+  keep: number[];
+  cx: Float32Array;
+  cy: Float32Array;
+  dep: Float32Array;
+  conic: Float32Array;
+  rad: Float32Array;
+  tone: Float32Array;
+  opacity: Float32Array;
+  matIdx: Uint16Array;
+  matOf: number[];
+  shRgb?: Float32Array;
+  behind?: Float32Array;
+  gx0: number;
+  gy0: number;
+  GW: number;
+  GH: number;
+  M: number;
+  useShColor: boolean;
+}
+
+export interface GpuSplatResult {
+  outMain: Float32Array;
+  outSh?: Float32Array;
+}
+
+/** Optional GPU acceleration hook installed by node/gpu.ts when `--gpu` is active. */
+export const gpuSplats: { raster?: (a: GpuSplatArgs) => GpuSplatResult | undefined } = {};
+
 /** A set of splats: for each, where (m), its three radii (std devs, m) along its own axes, its turn (quaternion w, x, y, z), opacity, normal (0 for a round one), how much sun reaches it, its material. */
 export class Splats {
   readonly kind = "splats";
@@ -300,25 +329,10 @@ export function drawSplats(c: SurfaceCanvas, set: unknown, o: SplatOpts = {}): v
 
   // the cells: gather each splat's opacity, the nearest first, until a cell is full (3DGS's blending)
   const gx0 = Math.floor(x0 / K), gy0 = Math.floor(y0 / K), GW = Math.ceil((x0 + W) / K) - gx0, GH = Math.ceil((y0 + H) / K) - gy0;
-  const N = GW * GH, T = new Float32Array(N).fill(1), lt = new Float32Array(N), mw = new Float32Array(N * M), front = new Float32Array(N).fill(Infinity), vis = c.img.depth;
-  const accR = useShColor ? new Float32Array(N) : undefined, accG = useShColor ? new Float32Array(N) : undefined, accB = useShColor ? new Float32Array(N) : undefined;
+  const N = GW * GH, front = new Float32Array(N).fill(Infinity), vis = c.img.depth;
   const behind = new Float32Array(N).fill(Infinity);
   if (vis) for (let gy = 0; gy < GH; gy++) for (let gx = 0; gx < GW; gx++) { const q = c.index((gx0 + gx) * K, (gy0 + gy) * K); if (q >= 0) behind[gy * GW + gx] = vis[q]; }
-  for (const i of keep) {
-    const ux = cx[i] - gx0, uy = cy[i] - gy0, r = rad[i], a0 = S.opacity[i], k0 = conic[i * 3], k1 = conic[i * 3 + 1], k2 = conic[i * 3 + 2], mi = matOf[S.mat[i]];
-    for (let gy = Math.max(0, Math.floor(uy - r)); gy <= Math.min(GH - 1, Math.ceil(uy + r)); gy++)
-      for (let gx = Math.max(0, Math.floor(ux - r)); gx <= Math.min(GW - 1, Math.ceil(ux + r)); gx++) {
-        const j = gy * GW + gx;
-        if (T[j] < 0.01 || dep[i] > behind[j]) continue;
-        const dx = gx + 0.5 - ux, dy = gy + 0.5 - uy, a = Math.min(0.99, a0 * Math.exp(-0.5 * (k0 * dx * dx + 2 * k1 * dx * dy + k2 * dy * dy)));
-        if (a < 1 / 255) continue;
-        const wgt = T[j] * a;
-        if (accR && shRgb) { accR[j] += wgt * shRgb[i * 3]; accG![j] += wgt * shRgb[i * 3 + 1]; accB![j] += wgt * shRgb[i * 3 + 2]; }
-        lt[j] += wgt * tone[i]; mw[j * M + mi] += wgt;
-        T[j] -= wgt;
-        if (T[j] < 0.5 && front[j] === Infinity) front[j] = dep[i];
-      }
-  }
+
   // each cell: its material (the one gathered most), its tone along that ramp, in clusters
   const mat = new Int16Array(N).fill(-1), tn = new Int8Array(N), al = new Float32Array(N);
   const shCol = useShColor ? new Uint32Array(N) : undefined;
@@ -338,17 +352,61 @@ export function drawSplats(c: SurfaceCanvas, set: unknown, o: SplatOpts = {}): v
     if (nearCache.size < 4096) nearCache.set(raw, best);
     return best;
   };
-  for (let j = 0; j < N; j++) {
-    const A = 1 - T[j];
-    if (A < 0.02) continue;
-    let best = 0;
-    for (let m = 1; m < M; m++) if (mw[j * M + m] > mw[j * M + best]) best = m;
-    mat[j] = best; al[j] = A;
-    if (shCol && accR) {
-      const raw = pack(Math.round((accR[j] / A) * 255), Math.round((accG![j] / A) * 255), Math.round((accB![j] / A) * 255));
-      shCol[j] = o.palette === false ? raw : nearestPal(raw);
-    } else {
-      tn[j] = Math.max(0, Math.min(ramps[best].length - 1, Math.round((lt[j] / A) * (ramps[best].length - 1))));
+
+  const gpuRes = gpuSplats.raster && keep.length >= 64 && M <= 16 && N >= 2048
+    ? gpuSplats.raster({
+      keep, cx, cy, dep, conic, rad, tone, opacity: S.opacity, matIdx: S.mat, matOf,
+      shRgb, behind: vis ? behind : undefined, gx0, gy0, GW, GH, M, useShColor,
+    })
+    : undefined;
+
+  if (gpuRes) {
+    const om = gpuRes.outMain, osh = gpuRes.outSh;
+    for (let j = 0; j < N; j++) {
+      const b = j * 4;
+      const A = 1 - om[b];
+      const packedBest = om[b + 3];
+      if (packedBest >= 256) front[j] = om[b + 2];
+      if (A < 0.02) continue;
+      const best = packedBest >= 256 ? Math.round(packedBest - 256) : Math.round(packedBest);
+      mat[j] = best; al[j] = A;
+      if (shCol && osh) {
+        const raw = pack(Math.round((osh[b] / A) * 255), Math.round((osh[b + 1] / A) * 255), Math.round((osh[b + 2] / A) * 255));
+        shCol[j] = o.palette === false ? raw : nearestPal(raw);
+      } else {
+        tn[j] = Math.max(0, Math.min(ramps[best].length - 1, Math.round((om[b + 1] / A) * (ramps[best].length - 1))));
+      }
+    }
+  } else {
+    const T = new Float32Array(N).fill(1), lt = new Float32Array(N), mw = new Float32Array(N * M);
+    const accR = useShColor ? new Float32Array(N) : undefined, accG = useShColor ? new Float32Array(N) : undefined, accB = useShColor ? new Float32Array(N) : undefined;
+    for (const i of keep) {
+      const ux = cx[i] - gx0, uy = cy[i] - gy0, r = rad[i], a0 = S.opacity[i], k0 = conic[i * 3], k1 = conic[i * 3 + 1], k2 = conic[i * 3 + 2], mi = matOf[S.mat[i]];
+      for (let gy = Math.max(0, Math.floor(uy - r)); gy <= Math.min(GH - 1, Math.ceil(uy + r)); gy++)
+        for (let gx = Math.max(0, Math.floor(ux - r)); gx <= Math.min(GW - 1, Math.ceil(ux + r)); gx++) {
+          const j = gy * GW + gx;
+          if (T[j] < 0.01 || dep[i] > behind[j]) continue;
+          const dx = gx + 0.5 - ux, dy = gy + 0.5 - uy, a = Math.min(0.99, a0 * Math.exp(-0.5 * (k0 * dx * dx + 2 * k1 * dx * dy + k2 * dy * dy)));
+          if (a < 1 / 255) continue;
+          const wgt = T[j] * a;
+          if (accR && shRgb) { accR[j] += wgt * shRgb[i * 3]; accG![j] += wgt * shRgb[i * 3 + 1]; accB![j] += wgt * shRgb[i * 3 + 2]; }
+          lt[j] += wgt * tone[i]; mw[j * M + mi] += wgt;
+          T[j] -= wgt;
+          if (T[j] < 0.5 && front[j] === Infinity) front[j] = dep[i];
+        }
+    }
+    for (let j = 0; j < N; j++) {
+      const A = 1 - T[j];
+      if (A < 0.02) continue;
+      let best = 0;
+      for (let m = 1; m < M; m++) if (mw[j * M + m] > mw[j * M + best]) best = m;
+      mat[j] = best; al[j] = A;
+      if (shCol && accR) {
+        const raw = pack(Math.round((accR[j] / A) * 255), Math.round((accG![j] / A) * 255), Math.round((accB![j] / A) * 255));
+        shCol[j] = o.palette === false ? raw : nearestPal(raw);
+      } else {
+        tn[j] = Math.max(0, Math.min(ramps[best].length - 1, Math.round((lt[j] / A) * (ramps[best].length - 1))));
+      }
     }
   }
   if (!useShColor) {

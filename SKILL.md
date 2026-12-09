@@ -40,7 +40,8 @@ every command and flag.
 5. `PXL build art.px.js` writes the file's own PNGs, sheets and GIFs to `out/` (an include's via
    `--only a,b` or `--all`) and previews to `out/_preview/`. While iterating, use `--only`,
    `--no-preview`, and `--quiet`. Use `--profile` when slow (shows slowest files, SDF time and
-   non-`pure()` fields: `PXL help pure`).
+   non-`pure()` fields: `PXL help pure`), and `--gpu` (opt-in Rust `wgpu`, `npm run build:gpu`)
+   for GPU-accelerated `mesh`/`post`, `surface`, `volume`, `lighting`, `glow`, `splats`, and `serve --gpu`.
 6. Iterate with `PXL check art.px.js <name>`; before handing over, run `PXL check art.px.js` across
    every scene, rig and frame (`check: { every: N }` on long stories) plus `expect`/`expect3d` rules
    (`--fix`). Fix warnings or justify them; check LOOK lines (L-corners, jaggies, close tones,

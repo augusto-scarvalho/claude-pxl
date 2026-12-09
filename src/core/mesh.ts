@@ -13,7 +13,7 @@ import { PxError } from "./errors.ts";
 import type { Img } from "./image.ts";
 import { type Perspective, type View, perspective } from "./perspective.ts";
 import { projection } from "./surface.ts";
-import { type Lamp, type Lit, SunMap, shine } from "./sunlight.ts";
+import { type Lamp, type Lit, SunMap, shine, sunBasis } from "./sunlight.ts";
 import { PATTERNS, SCAN, noise, toward } from "./effects.ts";
 import { hash } from "./util.ts";
 import { bayer } from "./util.ts";
@@ -142,15 +142,62 @@ export interface MeshOpts {
   over?: boolean;
 }
 export interface MeshCanvas {
-  img: { w: number; h: number; depth?: Float32Array; emit?: Uint8Array };
+  img: Img & { w: number; h: number; depth?: Float32Array; emit?: Uint8Array };
   ox: number;
   oy: number;
   px(x: number, y: number, c: string): void;
   plot(x: number, y: number, c: Color): boolean;
   get(x: number, y: number): Color;
+  color?(k: string): Color | null;
   /** the image's pixels, to write straight into when nothing (a clip, a mirror, a wrap) stands between */
   raw?: Uint32Array;
 }
+
+export interface GpuMeshTexMeta {
+  T: Img;
+  su: number;
+  sv: number;
+  ua: number;
+  va: number;
+  u0: number;
+  v0: number;
+  holes: boolean;
+}
+
+export interface GpuMeshArgs {
+  c: MeshCanvas;
+  W: number;
+  H: number;
+  x0: number;
+  y0: number;
+  cam: { project: Project; up: V3; off: number; P?: Perspective };
+  sunDir: V3;
+  sunE1: V3;
+  sunE2: V3;
+  away: number;
+  right: V3;
+  front: V3;
+  K: number;
+  L?: Lit;
+  faces: Face[];
+  mats: Record<string, Material>;
+  ramps: Record<string, string[]>;
+  normals: V3[];
+  lights: number[];
+  texOf: (GpuMeshTexMeta | undefined)[];
+  clipped: { pts: V3[]; P: [number, number, number][] }[];
+  feet: [number, number, number][];
+  perM: number[];
+  world?: MeshWorld;
+  opts: MeshOpts;
+  hasFaces: boolean;
+  directDepth: boolean;
+  willBuildSunMap: boolean;
+  buildSunMap(uvInit?: [number, number, number, number]): SunMap | undefined;
+}
+
+/** Optional GPU hook for drawMesh() on large frames (set by src/node/gpu.ts when --gpu is active). */
+export const gpuMesh: { draw?: (a: GpuMeshArgs) => boolean } = {};
 /** What the canvas looked up for drawMesh: the textures by material, the sprites' images, a color stepped along its ramp. */
 export interface MeshWorld {
   tex: Record<string, Img>;
@@ -311,23 +358,25 @@ export function drawMesh(c: MeshCanvas, view: unknown, faces: Face[], mats: Reco
   const UP = cam.up[2] ? 2 : 1, AHEAD = UP === 2 ? 1 : 2;
   // per pixel: the nearest face's depth and index, and the point of it seen there (allocated only when there are faces,
   // or when drawing solid sprites without `over: true` over an existing depth buffer)
-  let depth: Float32Array;
+  let depth!: Float32Array;
   let who: Int32Array | undefined;
   let pos: Float32Array | undefined;
   const directDepth = !hasFaces && !!opts.over;
-  if (hasFaces) {
-    depth = new Float32Array(n).fill(1e9);
-    who = new Int32Array(n).fill(-1);
-    pos = new Float32Array(n * 3);
-    // over a depth already drawn: each pixel there as near as what is there, of none of these faces (-2)
-    const had = opts.over ? c.img.depth : undefined;
-    if (had) for (let i = 0; i < n; i++) if (had[i] < Infinity) { depth[i] = had[i] + cam.off; who[i] = -2; }
-  } else if (directDepth) {
-    const hasSolid = !!world?.sprites.some((s) => !s.blend);
-    depth = c.img.depth ?? (hasSolid ? (c.img.depth = new Float32Array(n).fill(Infinity)) : new Float32Array(0));
-  } else {
-    depth = new Float32Array(n).fill(Infinity);
-  }
+  const allocCpuBuffers = () => {
+    if (depth) return;
+    if (hasFaces) {
+      depth = new Float32Array(n).fill(1e9);
+      who = new Int32Array(n).fill(-1);
+      pos = new Float32Array(n * 3);
+      const had = opts.over ? c.img.depth : undefined;
+      if (had) for (let i = 0; i < n; i++) if (had[i] < Infinity) { depth[i] = had[i] + cam.off; who[i] = -2; }
+    } else if (directDepth) {
+      const hasSolid = !!world?.sprites.some((s) => !s.blend);
+      depth = c.img.depth ?? (hasSolid ? (c.img.depth = new Float32Array(n).fill(Infinity)) : new Float32Array(0));
+    } else {
+      depth = new Float32Array(n).fill(Infinity);
+    }
+  };
   const normals: V3[] = [], lights: number[] = [];
   // which way on the picture is away from the light (a block material's outline is on that side)
   const camRight: V3 = cam.P ? [Math.cos((cam.P.yaw * Math.PI) / 180), -Math.sin((cam.P.yaw * Math.PI) / 180), 0] : cam.right ?? [1, 0, 0], away = dot(sunDir, camRight) < 0 ? 1 : -1;
@@ -378,6 +427,48 @@ export function drawMesh(c: MeshCanvas, view: unknown, faces: Face[], mats: Reco
     }
   }
   const burn = holes.size ? new Float32Array(W * H) : undefined;
+  const canGpu =
+    !!gpuMesh.draw &&
+    n >= 65_536 &&
+    !!c.raw &&
+    !!c.color &&
+    holes.size === 0 &&
+    !Object.values(mats).some((m) => !!m?.texture) &&
+    (!L || L.emit.size <= 32);
+  if (!canGpu) allocCpuBuffers();
+
+  // Build `placed` metadata with memoized sprite scaling (avoids re-scaling 90 identical pines per frame).
+  const buildPlaced = () => {
+    if (!world?.sprites.length) return [];
+    const order = world.sprites.map((_, k) => k).filter((k) => !world.sprites[k].blend);
+    order.push(...world.sprites.map((_, k) => k).filter((k) => world.sprites[k].blend).sort((a, b) => feet[b][2] - feet[a][2]));
+    const scaledCache = K > 1 ? new Map<Img, Img>() : undefined;
+    const out: { name: string; x: number; y: number; img: Img; light?: [number, number]; at: V3; air?: boolean; unlit?: boolean; k: number }[] = [];
+    for (const k of order) {
+      const s = world.sprites[k], { img } = s, [px, py] = img.pivot ?? [img.w / 2, img.h], e = img.emit;
+      const X0 = Math.round(feet[k][0] - px * K), Y0 = Math.round(feet[k][1] - py * K);
+      let allEmit = false;
+      if (e) {
+        let opaque = 0;
+        allEmit = true;
+        for (let q = 0; q < img.data.length; q++) if ((img.data[q] & 255) >= 128) { opaque++; if (!e[q]) { allEmit = false; break; } }
+        if (!opaque) allEmit = false;
+      }
+      const isUnlit = !!(s.unlit || s.blend === "add" || s.blend === "screen" || allEmit);
+      const mid: V3 = [s.at[0], s.at[1], s.at[2] + (py * K) / 2 / perM[k]], a = cam.project(mid), b = cam.project([mid[0] + sunDir[0], mid[1] + sunDir[1], mid[2] + sunDir[2]]);
+      const lx = b[0] - a[0], ly = b[1] - a[1], ll = Math.hypot(lx, ly), seen = !isUnlit && typeof opts.light !== "function" && ll > 0.25 * perM[k];
+      let pImg = img;
+      if (scaledCache) {
+        let si = scaledCache.get(img);
+        if (!si) scaledCache.set(img, (si = img.scale(K)));
+        pImg = si;
+      }
+      out.push({ name: s.name, x: X0, y: Y0, img: pImg, ...(seen ? { light: [lx / ll, ly / ll] as [number, number] } : {}), at: s.at, ...(s.air || s.blend ? { air: true } : {}), ...(isUnlit ? { unlit: true } : {}), k });
+    }
+    return out;
+  };
+
+  const clipped: { pts: V3[]; P: [number, number, number][] }[] = canGpu ? new Array(faces.length) : [];
   faces.forEach((F, k) => {
     if (!F || !Array.isArray(F.pts) || F.pts.length < 3) throw new PxError(`mesh: face ${k} needs a material and 3 or more corners, { mat, pts: [[x, y, z], ...] } (model().face(mat, ...points))`);
     const M = mats[F.mat];
@@ -399,6 +490,10 @@ export function drawMesh(c: MeshCanvas, view: unknown, faces: Face[], mats: Reco
     const tk = texOf[k], Bk = M.block ?? 1, hk = holes.get(F.mat);
     let pts = F.pts, P = pts.map(cam.project);
     if (P.some((p) => p[2] < cam.near)) [pts, P] = clipNear(pts, P, cam.project, cam.near);
+    if (canGpu) {
+      clipped[k] = { pts, P };
+      return;
+    }
     for (let t = 1; t + 1 < P.length; t++) {
       const [a, b, d] = [P[0], P[t], P[t + 1]], [A, B, D] = [pts[0], pts[t], pts[t + 1]];
       const az = 1 / a[2], bz = 1 / b[2], dz = 1 / d[2];
@@ -522,51 +617,94 @@ export function drawMesh(c: MeshCanvas, view: unknown, faces: Face[], mats: Reco
   let sunMap: SunMap | undefined = !hasFaces && L?.map ? L.map : undefined;
   const spriteCastsSun = !!world?.sprites.some((s) => !s.blend || !!s.veil);
   const needsSunMap = (L ? L.shadows : opts.shadows ?? typeof opts.light !== "function") && !sunMap;
+  let skipSunMap = !needsSunMap;
   if (needsSunMap) {
-    // Skip SunMap when it can cast no shadows:
-    // 1) No faces and either no shadow-casting sprites or no lit sprites that could receive them.
-    // 2) Only a flat horizontal ground plane (all vertices at one z <= 0), camera & sun above it, and no shadow-casting sprites.
-    let skip = false;
     if (!hasFaces) {
       const anyLitSprite = !!L && !!world?.sprites.some((s) => !s.unlit && s.blend !== "add" && s.blend !== "screen");
-      skip = !spriteCastsSun || !anyLitSprite;
+      skipSunMap = !spriteCastsSun || !anyLitSprite;
     } else if (!spriteCastsSun && sunDir[UP] > 0.05 && eye[UP] > 0) {
       let z0 = NaN, flat = true;
       outer: for (const F of faces) for (const p of F.pts) {
         if (Number.isNaN(z0)) { z0 = p[UP]; if (z0 > 1e-6) { flat = false; break outer; } }
         else if (Math.abs(p[UP] - z0) > 1e-6) { flat = false; break outer; }
       }
-      if (flat && !Number.isNaN(z0) && eye[UP] > z0) skip = true;
+      if (flat && !Number.isNaN(z0) && eye[UP] > z0) skipSunMap = true;
     }
-    if (!skip) {
-      const seen = (visit: (x: number, y: number, z: number) => void) => {
-        if (who && pos) for (let i = 0; i < n; i += 4) if (who[i] >= 0) visit(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
-        for (const s of world?.sprites ?? []) visit(...s.at);
-      };
-      // 1024 cells across what is seen (2048 for a picture that big): a few cm on a diorama, so a shadow
-      // starts at the foot of what throws it
-      sunMap = new SunMap(sunDir, seen, Math.min(2048, Math.max(1024, Math.max(W, H) / 2)));
-      if (L && hasFaces) L.map = sunMap;
+  }
+  const buildSunMap = (uvInit?: [number, number, number, number]): SunMap | undefined => {
+    if (sunMap) return sunMap;
+    if (skipSunMap) return undefined;
+    const seen = (visit: (x: number, y: number, z: number) => void) => {
+      if (!uvInit && who && pos) for (let i = 0; i < n; i += 4) if (who[i] >= 0) visit(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
+      for (const s of world?.sprites ?? []) visit(...s.at);
+    };
+    sunMap = new SunMap(sunDir, seen, Math.min(2048, Math.max(1024, Math.max(W, H) / 2)), uvInit);
+    if (L && hasFaces) L.map = sunMap;
+    faces.forEach((F, k) => {
+      const tk = texOf[k];
+      for (let t = 1; t + 1 < F.pts.length; t++) {
+        const [A, B, D] = [F.pts[0], F.pts[t], F.pts[t + 1]];
+        const hl = holes.get(F.mat), Nk = normals[k];
+        const keep = tk?.holes || hl ? (w0: number, w1: number, w2: number) => {
+          const X = w0 * A[0] + w1 * B[0] + w2 * D[0], Y = w0 * A[1] + w1 * B[1] + w2 * D[1], Z = w0 * A[2] + w1 * B[2] + w2 * D[2];
+          return !(tk?.holes && (tk.T.data[texel(tk, X, Y, Z)] & 255) < 128) && !(hl && hl(X, Y, Z, Nk) === 1);
+        } : undefined;
+        sunMap!.tri(A, B, D, k, keep);
+      }
+    });
+    world?.sprites.forEach((s, k) => {
+      if (!s.blend) sunMap!.sprite(s.img, s.at, K / perM[k], -2 - k, right);
+      else if (s.veil) sunMap!.sprite(s.img, s.at, K / perM[k], -2 - k, right, s.veil * (s.opacity ?? 1));
+    });
+    return sunMap;
+  };
+
+  if (canGpu) {
+    const [sunE1, sunE2] = sunBasis(sunDir);
+    const ok = gpuMesh.draw!({
+      c, W, H, x0, y0, cam, sunDir, sunE1, sunE2, away, right, front, K, L,
+      faces, mats, ramps, normals, lights, texOf, clipped, feet, perM, world, opts,
+      hasFaces, directDepth, willBuildSunMap: !sunMap && !skipSunMap, buildSunMap,
+    });
+    if (ok) return buildPlaced();
+    // Clean CPU fallback if GPU dispatch failed: allocate CPU buffers and rasterize faces now
+    allocCpuBuffers();
+    if (hasFaces) {
       faces.forEach((F, k) => {
-        const tk = texOf[k];
-        for (let t = 1; t + 1 < F.pts.length; t++) {
-          const [A, B, D] = [F.pts[0], F.pts[t], F.pts[t + 1]];
-          // (a texture's holes let the sun through, and so do a dissolve's)
-          const hl = holes.get(F.mat), Nk = normals[k];
-          const keep = tk?.holes || hl ? (w0: number, w1: number, w2: number) => {
-            const X = w0 * A[0] + w1 * B[0] + w2 * D[0], Y = w0 * A[1] + w1 * B[1] + w2 * D[1], Z = w0 * A[2] + w1 * B[2] + w2 * D[2];
-            return !(tk?.holes && (tk.T.data[texel(tk, X, Y, Z)] & 255) < 128) && !(hl && hl(X, Y, Z, Nk) === 1);
-          } : undefined;
-          sunMap!.tri(A, B, D, k, keep);
+        const M = mats[F.mat], tk = texOf[k], Bk = M.block ?? 1, { pts, P } = clipped[k];
+        for (let t = 1; t + 1 < P.length; t++) {
+          const [a, b, d] = [P[0], P[t], P[t + 1]], [A, B, D] = [pts[0], pts[t], pts[t + 1]];
+          const az = 1 / a[2], bz = 1 / b[2], dz = 1 / d[2];
+          const Az0 = A[0] * az, Az1 = A[1] * az, Az2 = A[2] * az;
+          const Bz0 = B[0] * bz, Bz1 = B[1] * bz, Bz2 = B[2] * bz;
+          const Dz0 = D[0] * dz, Dz1 = D[1] * dz, Dz2 = D[2] * dz;
+          const area = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
+          if (Math.abs(area) < 1e-6) continue;
+          const invA = 1 / area, ax = a[0], ay = a[1];
+          const dax = d[0] - ax, day = d[1] - ay, bax = b[0] - ax, bay = b[1] - ay;
+          const lo = (v: number) => Math.floor(Math.floor(v) / Bk) * Bk, hi = (v: number) => Math.ceil((Math.ceil(v) + 1) / Bk) * Bk - 1;
+          const xa = Math.max(x0, lo(Math.min(a[0], b[0], d[0]))), xb = Math.min(x0 + W - 1, hi(Math.max(a[0], b[0], d[0])));
+          const ya = Math.max(y0, lo(Math.min(a[1], b[1], d[1]))), yb = Math.min(y0 + H - 1, hi(Math.max(a[1], b[1], d[1])));
+          for (let y = ya; y <= yb; y++) {
+            const py = Bk > 1 ? Math.floor(y / Bk) * Bk + Bk / 2 : y + 0.5, dy = py - ay, wy1 = dax * dy, wy2 = bax * dy, row = (y - y0) * W - x0;
+            for (let x = xa; x <= xb; x++) {
+              const px = Bk > 1 ? Math.floor(x / Bk) * Bk + Bk / 2 : x + 0.5, dx = px - ax;
+              const w1 = (wy1 - day * dx) * -invA, w2 = (wy2 - bay * dx) * invA, w0 = 1 - w1 - w2;
+              if (w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4) continue;
+              const z = 1 / (w0 * az + w1 * bz + w2 * dz), i = row + x;
+              if (z >= depth[i]) continue;
+              const X = (w0 * Az0 + w1 * Bz0 + w2 * Dz0) * z, Y = (w0 * Az1 + w1 * Bz1 + w2 * Dz1) * z, Z = (w0 * Az2 + w1 * Bz2 + w2 * Dz2) * z;
+              if (tk?.holes && (tk.T.data[texel(tk, X, Y, Z)] & 255) < 128) continue;
+              depth[i] = z; who![i] = k;
+              const i3 = i * 3;
+              pos![i3] = X; pos![i3 + 1] = Y; pos![i3 + 2] = Z;
+            }
+          }
         }
-      });
-      // (a blended sprite, smoke or light, throws none)
-      world?.sprites.forEach((s, k) => {
-        if (!s.blend) sunMap!.sprite(s.img, s.at, K / perM[k], -2 - k, right);
-        else if (s.veil) sunMap!.sprite(s.img, s.at, K / perM[k], -2 - k, right, s.veil * (s.opacity ?? 1));
       });
     }
   }
+  buildSunMap();
   // each face's texture stepped once by its light (the faces of a material in one light share it)
   if (hasFaces) {
     const lits = new Map<string, Uint32Array>(), litOf: Uint32Array[] = [];
@@ -667,6 +805,7 @@ export function drawMesh(c: MeshCanvas, view: unknown, faces: Face[], mats: Reco
   };
   if (!world?.sprites.length) { keep(); return []; }
   const placed: { name: string; x: number; y: number; img: Img; light?: [number, number]; at: V3; air?: boolean; unlit?: boolean; k: number }[] = [];
+  const scaledCache = K > 1 ? new Map<Img, Img>() : undefined;
   // contact shadows: what each sprite stands on, two steps darker in the middle and one out to the
   // radius (the darkest where two overlap)
   if (hasFaces) {
@@ -747,7 +886,13 @@ export function drawMesh(c: MeshCanvas, view: unknown, faces: Face[], mats: Reco
     // the way to the light on the picture where it stands, its middle a meter toward the light (none for a light of your own, or one straight at the eye)
     const mid: V3 = [s.at[0], s.at[1], s.at[2] + (py * K) / 2 / perM[k]], a = cam.project(mid), b = cam.project([mid[0] + sunDir[0], mid[1] + sunDir[1], mid[2] + sunDir[2]]);
     const lx = b[0] - a[0], ly = b[1] - a[1], ll = Math.hypot(lx, ly), seen = !isUnlit && typeof opts.light !== "function" && ll > 0.25 * perM[k];
-    placed.push({ name: s.name, x: X0, y: Y0, img: K > 1 ? img.scale(K) : img, ...(seen ? { light: [lx / ll, ly / ll] as [number, number] } : {}), at: s.at, ...(s.air || s.blend ? { air: true } : {}), ...(isUnlit ? { unlit: true } : {}), k });
+    let pImg = img;
+    if (scaledCache) {
+      let si = scaledCache.get(img);
+      if (!si) scaledCache.set(img, (si = img.scale(K)));
+      pImg = si;
+    }
+    placed.push({ name: s.name, x: X0, y: Y0, img: pImg, ...(seen ? { light: [lx / ll, ly / ll] as [number, number] } : {}), at: s.at, ...(s.air || s.blend ? { air: true } : {}), ...(isUnlit ? { unlit: true } : {}), k });
   }
   keep();
   return placed;

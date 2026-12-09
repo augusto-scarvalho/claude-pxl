@@ -824,7 +824,7 @@ function compareSdfParity(
     for (let i = 0; i < n; i++) {
       total++;
       const ct = cr.hits[i];
-      const gt = gpuOut[(off + i) * 4];
+      const gt = gpuOut[(off + i) * 8];
       const ch = ct >= 0, gh = gt >= 0;
       if (!ch && !gh) { bothMiss++; continue; }
       if (ch !== gh) { hitMismatch++; continue; }
@@ -833,7 +833,7 @@ function compareSdfParity(
       sumDt += dt;
       dts.push(dt);
       const cnx = cr.norms[i * 3], cny = cr.norms[i * 3 + 1], cnz = cr.norms[i * 3 + 2];
-      const gnx = gpuOut[(off + i) * 4 + 1], gny = gpuOut[(off + i) * 4 + 2], gnz = gpuOut[(off + i) * 4 + 3];
+      const gnx = gpuOut[(off + i) * 8 + 1], gny = gpuOut[(off + i) * 8 + 2], gnz = gpuOut[(off + i) * 8 + 3];
       const dotN = Math.max(-1, Math.min(1, cnx * gnx + cny * gny + cnz * gnz));
       sumAng += (Math.acos(dotN) * 180) / Math.PI;
       // Check 4-tone quantized Lambertian ramp parity (how pixel art actually shades normals!)

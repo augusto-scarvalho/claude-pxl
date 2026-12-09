@@ -2,6 +2,24 @@ import { type Color, TRANSPARENT } from "./color.ts";
 import { PxError } from "./errors.ts";
 import type { Lit } from "./sunlight.ts";
 
+/** Transient GPU VRAM residency tokens (WeakMap keeps Img serialization/hashing 100% untouched). */
+export const vramResident = new WeakMap<Img, number>();
+let vramActive = false;
+export function markVram(img: Img, id: number): void {
+  if (id > 0) {
+    vramActive = true;
+    vramResident.set(img, id);
+  } else if (vramActive) {
+    vramResident.delete(img);
+  }
+}
+export function clearVram(img: Img): void {
+  if (vramActive) vramResident.delete(img);
+}
+
+/** Optional GPU hook for Img.scale() on large images (set by src/node/gpu.ts when --gpu is active). */
+export const gpuScale: { apply?: (src: Img, s: number) => Img | undefined } = {};
+
 /** Dimensions and offset of an elliptical ground drop shadow, as fractions of the sprite's opaque width. */
 export interface ShadowBlob {
   wide?: number;
@@ -539,16 +557,44 @@ export class Img {
   /** Nearest-neighbour upscale; the normals and what gives light go with the pixels. */
   scale(s: number): Img {
     if (s === 1) return this.copy();
-    const o = new Img(this.w * s, this.h * s), n = this.norm, e = this.emit;
-    if (n) o.norm = new Int8Array(o.w * o.h * 3);
-    if (e) o.emit = new Uint8Array(o.w * o.h);
-    for (let y = 0; y < o.h; y++) {
-      const row = Math.floor(y / s) * this.w;
-      for (let x = 0; x < o.w; x++) {
-        const i = y * o.w + x, j = row + Math.floor(x / s);
-        o.data[i] = this.data[j];
-        if (n) o.norm!.set(n.subarray(j * 3, j * 3 + 3), i * 3);
-        if (e) o.emit![i] = e[j];
+    const sw = this.w, sh = this.h, ow = sw * s, oh = sh * s;
+    if (gpuScale.apply && ow * oh >= 262_144 && s >= 2) {
+      const go = gpuScale.apply(this, s);
+      if (go) {
+        this.movePivot(go, (x, y) => [x * s, y * s]);
+        if (this.slice) go.slice = this.slice.map((v) => v * s) as [number, number, number, number];
+        return this.moveLamps(go, (x, y) => [x * s, y * s]);
+      }
+    }
+    const o = new Img(ow, oh), sd = this.data, dd = o.data, n = this.norm, e = this.emit;
+    const on = n ? (o.norm = new Int8Array(ow * oh * 3)) : undefined;
+    const oe = e ? (o.emit = new Uint8Array(ow * oh)) : undefined;
+    for (let sy = 0; sy < sh; sy++) {
+      const srow = sy * sw, dy0 = sy * s * ow;
+      for (let sx = 0; sx < sw; sx++) {
+        const j = srow + sx, col = sd[j], dx0 = dy0 + sx * s;
+        for (let kx = 0; kx < s; kx++) dd[dx0 + kx] = col;
+        if (oe) {
+          const ev = e![j];
+          for (let kx = 0; kx < s; kx++) oe[dx0 + kx] = ev;
+        }
+        if (on) {
+          const j3 = j * 3, nx = n![j3], ny = n![j3 + 1], nz = n![j3 + 2];
+          for (let kx = 0; kx < s; kx++) {
+            const d3 = (dx0 + kx) * 3;
+            on[d3] = nx; on[d3 + 1] = ny; on[d3 + 2] = nz;
+          }
+        }
+      }
+      const firstRow = dd.subarray(dy0, dy0 + ow);
+      for (let ky = 1; ky < s; ky++) dd.set(firstRow, dy0 + ky * ow);
+      if (oe) {
+        const firstEmit = oe.subarray(dy0, dy0 + ow);
+        for (let ky = 1; ky < s; ky++) oe.set(firstEmit, dy0 + ky * ow);
+      }
+      if (on) {
+        const firstNorm = on.subarray(dy0 * 3, (dy0 + ow) * 3);
+        for (let ky = 1; ky < s; ky++) on.set(firstNorm, (dy0 + ky * ow) * 3);
       }
     }
     this.movePivot(o, (x, y) => [x * s, y * s]);

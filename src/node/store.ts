@@ -81,6 +81,14 @@ export function diskOf(files: string[], seen: Map<string, string>): Project["dis
   // an entry is named by the options it read too (a check's build beside a full one): looked up by each set of this
   // project's options, the names first (no disk). (file: where an entry is, for the tests)
   return Object.assign({
+    has: (k: string, opt: Record<string, boolean>) => {
+      const files = (there ??= new Set((() => { try { return readdirSync(DIR); } catch { return []; } })()));
+      const o = Object.entries(opt);
+      for (let m = 0; m < 1 << o.length; m++) {
+        if (files.has(basename(fileOf(at(k, Object.fromEntries(o.filter((_, i) => m & (1 << i)))))))) return true;
+      }
+      return false;
+    },
     get: (k: string, opt: Record<string, boolean>) => {
       const o = Object.entries(opt);
       for (let m = 0; m < 1 << o.length; m++) { const r = get(at(k, Object.fromEntries(o.filter((_, i) => m & (1 << i))))); if (r) return r; }

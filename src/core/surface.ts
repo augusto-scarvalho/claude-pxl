@@ -13,7 +13,7 @@
 // top: a 3/4 view from above and in front, its top and its front face), a tone to each face.
 import { type Color, LIN, TRANSPARENT, fromLinear } from "./color.ts";
 import { PxError } from "./errors.ts";
-import type { Img } from "./image.ts";
+import { type Img, clearVram } from "./image.ts";
 import { setNormal } from "./normals.ts";
 import type { Palette } from "./palette.ts";
 import { type Perspective, type View, perspective, scaled } from "./perspective.ts";
@@ -260,13 +260,130 @@ export const kept: {
  * as kept's) and the ms the threads marched in all, or undefined (then marched here); `timed`, while the number is
  * being measured, told how long each trace big enough took in all (its cells).
  */
+export interface GpuMarchReq {
+  normals?: boolean;
+  shadows?: boolean;
+  ao?: boolean;
+  light?: V3;
+  soft?: number;
+  lo?: V3;
+  hi?: V3;
+}
+export interface GpuMarchResult {
+  t: Float64Array;
+  n?: Float32Array;
+  shadow?: Uint8Array;
+  ao?: Float32Array;
+  ms: number;
+}
+export interface GpuBatchItem {
+  field: Sdf;
+  clock: Clock;
+  C: Compiled;
+  lip: number;
+  rays: Float64Array;
+  req: GpuMarchReq;
+}
 export const spread: {
   threads?: () => number; march?: (P: { C: Compiled; lip: number }, rays: Float64Array) => { t: Float64Array; ms: number } | undefined;
-  gpu?: (P: { field: Sdf; clock: Clock; C: Compiled; lip: number }, rays: Float64Array) => { t: Float64Array; n: Float32Array; ms: number } | undefined;
+  gpu?: (P: { field: Sdf; clock: Clock; C: Compiled; lip: number }, rays: Float64Array, req?: GpuMarchReq) => GpuMarchResult | undefined;
+  gpuBatch?: (items: GpuBatchItem[]) => (GpuMarchResult | undefined)[];
   timed?: (P: { C: Compiled; lip: number }, cells: number, ms: number) => void;
 } = {};
 /** (a trace of fewer cells is marched here: not worth the handover) */
 export const SPREAD_MIN = 4096;
+
+const PRECOMPILED = new WeakMap<Sdf, { clock: Clock; C: Compiled }>();
+const PREMARCHED = new WeakMap<Compiled, { rays: Float64Array; res: GpuMarchResult }[]>();
+const sameClock = (a: Clock, b: Clock) => a.t === b.t && a.phase === b.phase && a.frame === b.frame && a.frames === b.frames;
+const sameRays = (a: Float64Array, b: Float64Array): boolean => {
+  const n = a.length;
+  if (n !== b.length) return false;
+  if (n === 0) return true;
+  if (a[0] !== b[0] || a[n - 1] !== b[n - 1] || a[n >> 1] !== b[n >> 1]) return false;
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
+
+/**
+ * Aim rays for a surface() draw without mutating any canvas, matching drawTraced() bit-for-bit.
+ * Used by multi-pose / multi-frame / multi-part GPU pre-march batching.
+ */
+export function collectSurfaceRays(
+  cv: { w: number; h: number; ox: number; oy: number; k?: number },
+  lo: V3,
+  hi: V3,
+  o: SurfaceOpts,
+): { rays: Float64Array; light: V3; soft: number; shadows: boolean; ao: boolean; N: number } | undefined {
+  const persp = !!o.view && typeof o.view === "object" && "horizon" in o.view;
+  const K = o.pixel ?? cv.k ?? 1;
+  const origin = !persp && o.view && typeof o.view === "object" ? (o.view as { origin?: unknown }).origin : undefined;
+  const fake = { img: { w: cv.w, h: cv.h } as Img, ox: cv.ox, oy: cv.oy, k: cv.k } as SurfaceCanvas;
+  const cam = viewOf(fake, o, lo, hi, undefined, "surface", persp, K, origin);
+  const { W, H, x0, y0, ray, toScreen, near, L } = cam;
+  const pts = corners(lo, hi).map(toScreen);
+  let bx0 = x0, bx1 = x0 + W, by0 = y0, by1 = y0 + H;
+  if (pts.every((p) => p)) {
+    bx0 = Math.max(bx0, Math.floor(Math.min(...pts.map((p) => p![0]))) - 1);
+    bx1 = Math.min(bx1, Math.ceil(Math.max(...pts.map((p) => p![0]))) + 1);
+    by0 = Math.max(by0, Math.floor(Math.min(...pts.map((p) => p![1]))) - 1);
+    by1 = Math.min(by1, Math.ceil(Math.max(...pts.map((p) => p![1]))) + 1);
+  }
+  const gx0 = Math.floor(bx0 / K), gy0 = Math.floor(by0 / K);
+  const GW = Math.ceil(bx1 / K) - gx0, GH = Math.ceil(by1 / K) - gy0;
+  if (GW <= 0 || GH <= 0) return undefined;
+  const all = new Float64Array(GW * GH * 9);
+  let n = 0;
+  for (let gy = 0; gy < GH; gy++)
+    for (let gx = 0; gx < GW; gx++) {
+      const a = ray((gx0 + gx) * K + K / 2, (gy0 + gy) * K + K / 2);
+      const s = a && slab(a.o, a.d, lo, hi);
+      if (!a || !s) continue;
+      all.set(a.o, n);
+      all.set(a.d, n + 3);
+      all[n + 6] = Math.max(s[0], persp ? 0.05 : -Infinity);
+      all[n + 7] = s[1];
+      all[n + 8] = near(Math.max(s[0], 0.05));
+      n += 9;
+    }
+  if (n === 0) return undefined;
+  return { rays: all.slice(0, n), light: L, soft: o.soft ?? 0, shadows: o.shadows !== false, ao: (o.ao ?? 0.5) > 0, N: GW * GH };
+}
+
+/**
+ * Pre-march a batch of SDF traces (even tiny < 4096-cell poses) in chunked single GPU dispatches.
+ * Results are attached weakly to each field/Compiled and consumed automatically by drawSurface().
+ */
+export function preMarchBatch(items: GpuBatchItem[]): number {
+  if (!spread.gpuBatch || items.length === 0) return 0;
+  const MAX_ITEMS = 128;
+  const MAX_RAYS = 512_000;
+  let marched = 0;
+  let i = 0;
+  while (i < items.length) {
+    const chunk: GpuBatchItem[] = [];
+    let chunkRays = 0;
+    while (i < items.length && chunk.length < MAX_ITEMS) {
+      const r = items[i].rays.length / 9;
+      if (chunk.length > 0 && chunkRays + r > MAX_RAYS) break;
+      chunk.push(items[i]);
+      chunkRays += r;
+      i++;
+    }
+    const results = spread.gpuBatch(chunk);
+    for (let j = 0; j < chunk.length; j++) {
+      const res = results[j];
+      if (!res) continue;
+      const it = chunk[j];
+      PRECOMPILED.set(it.field, { clock: it.clock, C: it.C });
+      let list = PREMARCHED.get(it.C);
+      if (!list) PREMARCHED.set(it.C, (list = []));
+      list.push({ rays: it.rays, res });
+      marched++;
+    }
+  }
+  return marched;
+}
 
 /** A march along o + d t through distance d (stepping v / lip): the first t in t0..t1 where it comes within e, or -1. */
 export const marchOf = (d: (x: number, y: number, z: number) => number, lip: number) =>
@@ -365,7 +482,7 @@ export function drawSurface(c: SurfaceCanvas, field: unknown, o: SurfaceOpts = {
   if (!(field instanceof Sdf)) throw new PxError(`surface(field, opts) draws a distance field (sdf.sphere(...) and the rest)${field && typeof field === "object" && "kind" in field ? `, not ${article((field as { kind: string }).kind)}` : ""}`);
   // a builder's field made without a ppm: made again at the one it is drawn at, its texture in screen px
   const f = atPpm(field, drawnPpm(o.view, o.ppm, o.at, o.pixel ?? c.k ?? 1))?.field ?? field;
-  const clk = clockOf(c), C = compile(f, clk);
+  const clk = clockOf(c), pre = PRECOMPILED.get(f), C = pre && sameClock(pre.clock, clk) ? pre.C : compile(f, clk);
   if (isEmpty(C.lo, C.hi)) return;
   finite(C);
   drawTraced(c, fieldTracer(C, f, clk), { ...o, clean: o.clean ?? true }, "surface");
@@ -573,7 +690,7 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
   // what the march found, kept under the field's key and these rays (kept): read back, or kept once made
   // (each cell aimed once: its ray, and its nine numbers in `rays`, the trace's key; the hits read back, or all
   // marched here, timed as one: the cells below then take theirs in order, shading as they did)
-  let hits: Float64Array | undefined, gn: Float32Array | undefined, cells: (typeof ar | undefined)[] | undefined, rays: Float64Array | undefined, ri = 0;
+  let hits: Float64Array | undefined, gn: Float32Array | undefined, gsh: Uint8Array | undefined, gao: Float32Array | undefined, cells: (typeof ar | undefined)[] | undefined, rays: Float64Array | undefined, ri = 0;
   // (and with them, at each hit in order, what of its shade is the field's alone (T.own): its normal and the joins'
   // choices, read back (kn, kw), or worked out as shade() does, timed, and kept with the hits after the cells below)
   let kn: Float64Array | undefined, kw: Slots | undefined, keepHits: (() => void) | undefined, hi = 0, ownMs = 0;
@@ -585,7 +702,8 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
   // (a pure field's trace big enough, where more threads march faster (spread): its rays aimed first, as for the store,
   // and marched there, or here when they can't be; each such trace timed while the number is measured)
   const big = !!T.pure && N >= SPREAD_MIN, th = big ? spread.threads?.() ?? 1 : 1, many = th > 1;
-  const wantGpu = !!T.sdf && !!spread.gpu && N >= SPREAD_MIN;
+  const preList = T.sdf ? PREMARCHED.get(T.sdf.C) : undefined;
+  const wantGpu = !!T.sdf && !!spread.gpu && (N >= SPREAD_MIN || !!preList);
   let w0 = big && !wantGpu && spread.timed ? performance.now() : 0, k: ReturnType<NonNullable<typeof kept.trace>> = undefined;
   if (key || many || wantGpu) {
     const all = new Float64Array(GW * GH * 9), rs: typeof cells = new Array(GW * GH);
@@ -605,10 +723,23 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
       if (H >= 0 && k!.n?.length === 3 * H && k!.w?.length === S * H) { hits = k!.t; kn = k!.n; kw = k!.w; w0 = 0; }
       else {
         const m0 = performance.now();
-        const gs = wantGpu && n > 0 ? spread.gpu!(T.sdf!, mine) : undefined;
+        const preHit = preList && n > 0 ? preList.find((e) => sameRays(e.rays, mine)) : undefined;
+        const gs = preHit
+          ? preHit.res
+          : wantGpu && N >= SPREAD_MIN && n > 0
+            ? spread.gpu!(T.sdf!, mine, {
+                normals: true,
+                shadows: o.shadows !== false,
+                ao: aoK > 0 && !!T.ao,
+                light: L,
+                soft,
+                lo: T.lo,
+                hi: T.hi,
+              })
+            : undefined;
         const s = !gs && many ? spread.march!(T.pure!, mine) : undefined;
         let ms = gs?.ms ?? s?.ms ?? 0;
-        if (gs) { hits = gs.t; gn = gs.n; w0 = 0; }
+        if (gs) { hits = gs.t; gn = gs.n; gsh = gs.shadow; gao = gs.ao; w0 = 0; }
         else if (s) hits = s.t;
         else {
           const t = (hits = new Float64Array(n / 9));
@@ -675,9 +806,9 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
       nrm[i * 3] = n[0]; nrm[i * 3 + 1] = n[1]; nrm[i * 3 + 2] = n[2];
       m[i] = k;
       const ramp = ramps[k], up = T.lift(e), q: V3 = [p[0] + n[0] * up, p[1] + n[1] * up, p[2] + n[2] * up];
-      const diffuse = Math.max(0, (dot(n, L) + soft) / (1 + soft)), sun = diffuse > 0 && (o.shadows === false || !blocks(q, 0, e)) ? diffuse : 0;
+      const diffuse = Math.max(0, (dot(n, L) + soft) / (1 + soft)), sun = diffuse > 0 && (o.shadows === false || !(gsh ? gsh[rIdx] !== 0 : blocks(q, 0, e))) ? diffuse : 0;
       if (wpos) { wpos[i * 3] = p[0] + cam.at[0]; wpos[i * 3 + 1] = p[1] + cam.at[1]; wpos[i * 3 + 2] = p[2] + cam.at[2]; wsun![i] = sun > 0 && (!Wl!.map || Wl!.map.sees(wpos[i * 3], wpos[i * 3 + 1], wpos[i * 3 + 2], -1, Math.max(0.2, diffuse))) ? 1 : 0; }
-      const occ = aoK > 0 && T.ao ? T.ao(p, n) : 0;
+      const occ = aoK > 0 && T.ao ? (gao ? gao[rIdx] : T.ao(p, n)) : 0;
       let lv = 0.1 + 0.65 * sun + 0.2 * (0.5 + 0.5 * n[2]) - aoK * 0.35 * Math.max(0, Math.min(1, occ));
       if (shines[k] > 0) {
         // the light mirrored by the surface, toward the eye: a glint
@@ -857,6 +988,7 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
   // world, and the way from it to the light marched through the field
   if (o.hide && !persp) throw new PxError(`${who}: hide (its shadow alone) is through a perspective() camera`);
   if (!persp || castK <= 0 || !vis) return;
+  clearVram(c.img);
   const { P, eye } = cam;
   const steps = c.pal.stepMap(-1);
   // in the world's light, the sun's share taken away, as mesh()'s shadows on a floor do (the sky's light
@@ -875,6 +1007,47 @@ function drawTraced(c: SurfaceCanvas, T: Tracer, o: SurfaceOpts & { px?: number 
   const all = sp.every((p) => p);
   const sx0 = all ? Math.max(x0, Math.floor(Math.min(...sp.map((p) => p![0]))) - K) : x0, sx1 = all ? Math.min(x0 + W, Math.ceil(Math.max(...sp.map((p) => p![0]))) + K) : x0 + W;
   const sy0 = all ? Math.max(y0, Math.floor(Math.min(...sp.map((p) => p![1]))) - K) : y0, sy1 = all ? Math.min(y0 + H, Math.ceil(Math.max(...sp.map((p) => p![1]))) + K) : y0 + H;
+  if (T.sdf && spread.gpu) {
+    const cbx: number[] = [], cby: number[] = [], cq: number[] = [], crays: number[] = [];
+    for (let by = Math.floor(sy0 / K); by * K < sy1; by++)
+      for (let bx = Math.floor(sx0 / K); bx * K < sx1; bx++) {
+        const cx = bx * K + K / 2, cy = by * K + K / 2, q = c.index(cx - K / 2, cy - K / 2);
+        if (q < 0 || !Number.isFinite(vis[q])) continue;
+        const g = bx - gx0, gyy = by - gy0;
+        if (g >= 0 && gyy >= 0 && g < GW && gyy < GH && m[gyy * GW + g] >= 0 && !hidden[gyy * GW + g]) continue;
+        const dir = P!.ray(cx - 0.5, cy - 0.5), t = vis[q] / dot(dir, F), p: V3 = [eye[0] + dir[0] * t, eye[1] + dir[1] * t, eye[2] + dir[2] * t];
+        const s = slab(p, L, T.lo, T.hi);
+        if (!s || s[1] < 0.02) continue;
+        cbx.push(bx); cby.push(by); cq.push(q);
+        crays.push(p[0], p[1], p[2], L[0], L[1], L[2], Math.max(0.02, s[0]), s[1], 0.01);
+      }
+    if (cbx.length >= 64) {
+      const gs = spread.gpu!(T.sdf, Float64Array.from(crays), { normals: false, shadows: false, ao: false });
+      if (gs) {
+        for (let ci = 0; ci < cbx.length; ci++) {
+          if (gs.t[ci] < 0) continue;
+          const bx = cbx[ci], by = cby[ci], q = cq[ci];
+          for (let y = 0; y < K; y++)
+            for (let x = 0; x < K; x++) {
+              const j = c.index(bx * K + x, by * K + y);
+              if (j >= 0 && Math.abs(vis[j] - vis[q]) < 0.5) c.img.data[j] = down(c.img.data[j]);
+            }
+        }
+        return;
+      }
+    }
+    for (let ci = 0; ci < cbx.length; ci++) {
+      const b = ci * 9;
+      if (T.hit([crays[b], crays[b + 1], crays[b + 2]], L, crays[b + 6], crays[b + 7], 0.01) < 0) continue;
+      const bx = cbx[ci], by = cby[ci], q = cq[ci];
+      for (let y = 0; y < K; y++)
+        for (let x = 0; x < K; x++) {
+          const j = c.index(bx * K + x, by * K + y);
+          if (j >= 0 && Math.abs(vis[j] - vis[q]) < 0.5) c.img.data[j] = down(c.img.data[j]);
+        }
+    }
+    return;
+  }
   for (let by = Math.floor(sy0 / K); by * K < sy1; by++)
     for (let bx = Math.floor(sx0 / K); bx * K < sx1; bx++) {
       const cx = bx * K + K / 2, cy = by * K + K / 2, q = c.index(cx - K / 2, cy - K / 2);

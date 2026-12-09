@@ -11,6 +11,7 @@ import type { Frame } from "../core/trace.ts";
 import type { AssetDef } from "../core/model.ts";
 import type { Project } from "../core/project.ts";
 import { loadProject } from "./load.ts";
+import { enableGpu, gpuStats, isGpuActive } from "./gpu.ts";
 import { writeOutputs, written } from "./output.ts";
 import { encodePng } from "./png.ts";
 import { frameCount, frameTime } from "./shot.ts";
@@ -34,6 +35,8 @@ export interface ServeOptions {
   /** Also write outputs (PNGs, previews) on every build; default `<file dir>/out`. false = off. */
   out?: string | false;
   preview?: boolean;
+  /** Enable optional GPU acceleration (kept warm across live reloads); string selects an adapter filter. */
+  gpu?: boolean | string;
   log?: (line: string) => void;
 }
 
@@ -67,6 +70,8 @@ interface State {
   sheets: string[];
   /** the 3D files export3d wrote that /3d shows (.glb, .ply) */
   models: string[];
+  /** Active GPU adapter kept warm across live reloads, when `--gpu` is enabled. */
+  gpu?: string;
   errors: ErrInfo[];
 }
 
@@ -114,6 +119,9 @@ function loopOf(p: Project, name: string, b: BuildOut): { n: number; long: boole
 
 export function serve(file: string, opts: ServeOptions = {}): Promise<{ url: string; close: () => void }> {
   const abs = resolve(file);
+  if (opts.gpu) {
+    enableGpu({ adapter: typeof opts.gpu === "string" ? opts.gpu : undefined });
+  }
   const out = opts.out === false ? undefined : opts.out ?? join(dirname(abs), "out");
   const log = opts.log ?? ((l: string) => console.log(l));
   const clients = new Set<ServerResponse>();
@@ -131,7 +139,8 @@ export function serve(file: string, opts: ServeOptions = {}): Promise<{ url: str
 
   const rebuild = () => {
     const t0 = performance.now();
-    const next: State = { version: state.version + 1, file: basename(abs), time: new Date().toLocaleTimeString(), ms: 0, assets: [], sheets: [], models: [], errors: [] };
+    const gpuLabel = isGpuActive() ? `${gpuStats.adapter} (${gpuStats.backend})` : undefined;
+    const next: State = { version: state.version + 1, file: basename(abs), time: new Date().toLocaleTimeString(), ms: 0, assets: [], sheets: [], models: [], ...(gpuLabel ? { gpu: gpuLabel } : {}), errors: [] };
     try {
       project = loadProject(abs, { trace: true });
     } catch (e) {
@@ -140,6 +149,7 @@ export function serve(file: string, opts: ServeOptions = {}): Promise<{ url: str
     }
     const long: string[] = [];
     if (project) {
+      if (isGpuActive()) project.preMarchAssets(project.order);
       for (const name of project.order) {
         const def = project.assets.get(name)!;
         const fp = fingerprint(def);
@@ -183,6 +193,7 @@ export function serve(file: string, opts: ServeOptions = {}): Promise<{ url: str
     const bad = next.error ? 1 : next.assets.filter((a) => a.error).length + next.errors.length;
     const changed = next.assets.filter((a) => a.changed && !a.error).map((a) => a.name);
     log(`[pxl] v${next.version} ${next.ms}ms: ${next.assets.length} assets, ${bad} error(s)` +
+      (gpuLabel && next.version === 1 ? ` [gpu: ${gpuLabel}, warm]` : "") +
       (changed.length && state.version > 1 ? `, changed: ${changed.slice(0, 8).join(" ")}${changed.length > 8 ? " …" : ""}` : "") +
       (long.length && next.version === 1 ? `\n  long loops, built a frame at a time as the page shows them${out ? ` and not written on save (pxl build --only ${long.join(",")})` : ""}: ${long.join(" ")}` : "") +
       (next.error ? `\n  ${next.error.message}` : ""));

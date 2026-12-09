@@ -10,6 +10,18 @@ pub struct JobDesc {
   pub op_end: u32,
   pub lip: f32,
   pub flags: u32,
+  pub lo_x: f32,
+  pub lo_y: f32,
+  pub lo_z: f32,
+  pub soft: f32,
+  pub hi_x: f32,
+  pub hi_y: f32,
+  pub hi_z: f32,
+  pub _p1: f32,
+  pub lx: f32,
+  pub ly: f32,
+  pub lz: f32,
+  pub _p2: f32,
 }
 
 #[repr(C)]
@@ -175,7 +187,7 @@ pub fn run_sdf_march_batch_gpu(
     usage: wgpu::BufferUsages::STORAGE,
   });
 
-  let out_bytes = (num_rays as u64) * 16;
+  let out_bytes = (num_rays as u64) * 32;
   let out_buf = device.create_buffer(&wgpu::BufferDescriptor {
     label: Some("sdf-out"),
     size: out_bytes,
@@ -229,7 +241,7 @@ pub fn run_sdf_march_batch_gpu(
   encoder.copy_buffer_to_buffer(&out_buf, 0, &staging, 0, out_bytes);
   queue.submit(Some(encoder.finish()));
 
-  read_buffer::<f32>(device, &staging, (num_rays as usize) * 4)
+  read_buffer::<f32>(device, &staging, (num_rays as usize) * 8)
 }
 
 pub fn run_density_grid_gpu(

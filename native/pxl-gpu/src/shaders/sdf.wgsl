@@ -6,7 +6,19 @@ struct JobDesc {
   op_start: u32,
   op_end: u32,
   lip: f32,
-  flags: u32, // bit 0: compute normals
+  flags: u32, // bit 0: normals, bit 1: self-shadow (blocks), bit 2: ao
+  lo_x: f32,
+  lo_y: f32,
+  lo_z: f32,
+  soft: f32,
+  hi_x: f32,
+  hi_y: f32,
+  hi_z: f32,
+  _p1: f32,
+  lx: f32,
+  ly: f32,
+  lz: f32,
+  _p2: f32,
 }
 
 struct MarchUniforms {
@@ -483,8 +495,42 @@ fn eval_sdf(pos_in: vec3<f32>, op_start: u32, op_end: u32) -> f32 {
   return d_stack[0u];
 }
 
+// Ray-AABB slab intersection matching src/core/surface.ts:slab()
+fn slab_hit(o: vec3<f32>, d: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> vec2<f32> {
+  var t0: f32 = -1e30;
+  var t1: f32 = 1e30;
+  if (abs(d.x) < 1e-12) {
+    if (o.x < lo.x || o.x > hi.x) { return vec2<f32>(1.0, -1.0); }
+  } else {
+    let a = (lo.x - o.x) / d.x;
+    let b = (hi.x - o.x) / d.x;
+    t0 = max(t0, min(a, b));
+    t1 = min(t1, max(a, b));
+  }
+  if (abs(d.y) < 1e-12) {
+    if (o.y < lo.y || o.y > hi.y) { return vec2<f32>(1.0, -1.0); }
+  } else {
+    let a = (lo.y - o.y) / d.y;
+    let b = (hi.y - o.y) / d.y;
+    t0 = max(t0, min(a, b));
+    t1 = min(t1, max(a, b));
+  }
+  if (abs(d.z) < 1e-12) {
+    if (o.z < lo.z || o.z > hi.z) { return vec2<f32>(1.0, -1.0); }
+  } else {
+    let a = (lo.z - o.z) / d.z;
+    let b = (hi.z - o.z) / d.z;
+    t0 = max(t0, min(a, b));
+    t1 = min(t1, max(a, b));
+  }
+  return vec2<f32>(t0, t1);
+}
+
 // ================================================================
-// Entry 1: Batched SDF ray march + optional 4-tap tetrahedron normal
+// Entry 1: Batched SDF ray march + optional normal, self-shadow & AO
+// Output layout: 2 x vec4<f32> per ray:
+//   [idx * 2 + 0] = (hit_t, nx, ny, nz)
+//   [idx * 2 + 1] = (blocked_0_or_1, ao_occ, 0.0, 0.0)
 // ================================================================
 @compute @workgroup_size(64, 1, 1)
 fn sdf_march_batch(
@@ -517,17 +563,20 @@ fn sdf_march_batch(
     t = t + max(v * inv_lip, min_step);
   }
 
+  let out_base = idx * 2u;
   if (hit < 0.0) {
-    out_hits[idx] = vec4<f32>(-1.0, 0.0, 0.0, 0.0);
+    out_hits[out_base] = vec4<f32>(-1.0, 0.0, 0.0, 0.0);
+    out_hits[out_base + 1u] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     return;
   }
 
-  if ((job.flags & 1u) == 0u) {
-    out_hits[idx] = vec4<f32>(hit, 0.0, 0.0, 0.0);
+  if ((job.flags & 7u) == 0u) {
+    out_hits[out_base] = vec4<f32>(hit, 0.0, 0.0, 0.0);
+    out_hits[out_base + 1u] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     return;
   }
 
-  // Exact Inigo Quilez tetrahedron normal (surface.ts:280-283)
+  // Exact Inigo Quilez tetrahedron normal (surface.ts:288-289)
   let p = o + d * hit;
   let h = max(1e-4, e * 0.6);
   let da = eval_sdf(p + vec3<f32>( h, -h, -h), job.op_start, job.op_end);
@@ -541,7 +590,41 @@ fn sdf_march_batch(
   );
   let nl = length(n_raw);
   let n = select(vec3<f32>(0.0, 0.0, 1.0), n_raw / nl, nl > 1e-12);
-  out_hits[idx] = vec4<f32>(hit, n.x, n.y, n.z);
+  out_hits[out_base] = vec4<f32>(hit, n.x, n.y, n.z);
+
+  // Optional self-shadow ray (surface.ts:559-562, 677-678)
+  var blocked: f32 = 0.0;
+  if ((job.flags & 2u) != 0u) {
+    let L = vec3<f32>(job.lx, job.ly, job.lz);
+    if (dot(n, L) + job.soft > -1e-5) {
+      let q = p + n * (2.0 * e);
+      let lo = vec3<f32>(job.lo_x, job.lo_y, job.lo_z);
+      let hi = vec3<f32>(job.hi_x, job.hi_y, job.hi_z);
+      let sb = slab_hit(q, L, lo, hi);
+      if (sb.x <= sb.y && sb.y >= 0.0) {
+        var ts = max(0.0, sb.x);
+        for (var step: u32 = 0u; step < 160u; step = step + 1u) {
+          if (ts > sb.y) { break; }
+          let v = eval_sdf(q + L * ts, job.op_start, job.op_end);
+          if (v < e) {
+            blocked = 1.0;
+            break;
+          }
+          ts = ts + max(v * inv_lip, min_step);
+        }
+      }
+    }
+  }
+
+  // Optional 3-tap AO along normal (surface.ts:311)
+  var occ: f32 = 0.0;
+  if ((job.flags & 4u) != 0u) {
+    occ = occ + (0.07 - eval_sdf(p + n * 0.07, job.op_start, job.op_end)) / 0.07 * 0.5;
+    occ = occ + (0.14 - eval_sdf(p + n * 0.14, job.op_start, job.op_end)) / 0.14 * 0.25;
+    occ = occ + (0.21 - eval_sdf(p + n * 0.21, job.op_start, job.op_end)) / 0.21 * 0.125;
+  }
+
+  out_hits[out_base + 1u] = vec4<f32>(blocked, occ, 0.0, 0.0);
 }
 
 // ================================================================

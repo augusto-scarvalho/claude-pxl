@@ -1,6 +1,9 @@
 use bytemuck::{Pod, Zeroable};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use wgpu::util::DeviceExt;
+
+static NEXT_RESIDENT_ID: AtomicU32 = AtomicU32::new(1);
 
 use crate::gpu::{read_buffer, GpuContext};
 
@@ -159,11 +162,14 @@ pub struct PostConfig {
   pub lut_amount: f32,
   pub grain_amount: f32,
   pub grain_seed: i32,
+  pub resident_id: u32,
 }
 
 struct PostScratch {
   w: u32,
   h: u32,
+  resident_id: u32,
+  has_emit: bool,
   src_u32: wgpu::Buffer,
   out_u32: wgpu::Buffer,
   tmp_u32: wgpu::Buffer,
@@ -245,6 +251,40 @@ impl PostPipelines {
       scratch: Mutex::new(None),
     }
   }
+
+  pub fn latch_from_mesh(
+    &self,
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    w: u32,
+    h: u32,
+    rgba: &wgpu::Buffer,
+    depth: &wgpu::Buffer,
+    emit_packed: Option<&wgpu::Buffer>,
+  ) -> Result<u32, String> {
+    let mut guard = self
+      .scratch
+      .lock()
+      .map_err(|_| "post scratch mutex poisoned".to_string())?;
+    ensure_scratch(device, &mut guard, w, h, 1);
+    let sc = guard.as_mut().unwrap();
+    let n = (w as u64) * (h as u64);
+    encoder.copy_buffer_to_buffer(rgba, 0, &sc.src_u32, 0, n * 4);
+    encoder.copy_buffer_to_buffer(depth, 0, &sc.depth_f32, 0, n * 4);
+    if let Some(eb) = emit_packed {
+      let emit_bytes = (((n + 3) / 4).max(1)) * 4;
+      encoder.copy_buffer_to_buffer(eb, 0, &sc.emit_u32, 0, emit_bytes);
+      sc.has_emit = true;
+    } else {
+      sc.has_emit = false;
+    }
+    let mut id = NEXT_RESIDENT_ID.fetch_add(1, Ordering::Relaxed);
+    if id == 0 {
+      id = NEXT_RESIDENT_ID.fetch_add(1, Ordering::Relaxed);
+    }
+    sc.resident_id = id;
+    Ok(id)
+  }
 }
 
 fn srgb_to_lin_byte(v: u32) -> f32 {
@@ -295,6 +335,8 @@ fn ensure_scratch(device: &wgpu::Device, slot: &mut Option<PostScratch>, w: u32,
     *slot = Some(PostScratch {
       w,
       h,
+      resident_id: 0,
+      has_emit: false,
       src_u32: device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("post-src-u32"),
         size: u32_bytes,
@@ -431,7 +473,7 @@ pub fn run_post_gpu(
   emit: Option<&[u8]>,
   lut: Option<&[f32]>,
   cfg: &PostConfig,
-) -> Result<(), String> {
+) -> Result<bool, String> {
   let n = (cfg.w as usize) * (cfg.h as usize);
   if data.len() < n {
     return Err(format!("post data length {} < {}x{}", data.len(), cfg.w, cfg.h));
@@ -460,20 +502,30 @@ pub fn run_post_gpu(
     .lock()
     .map_err(|_| "post scratch mutex poisoned".to_string())?;
   ensure_scratch(&ctx.device, &mut guard, cfg.w, cfg.h, need_low);
-  let sc = guard.as_ref().unwrap();
+  let sc = guard.as_mut().unwrap();
   let pipes = &ctx.post_pipes;
   let device = &ctx.device;
   let queue = &ctx.queue;
 
-  // Upload inputs
-  queue.write_buffer(&sc.src_u32, 0, bytemuck::cast_slice(&data[..n]));
-  if let Some(d) = depth {
-    if d.len() < n {
-      return Err(format!("post depth length {} < {}", d.len(), n));
+  let resident_hit = cfg.resident_id != 0
+    && sc.resident_id == cfg.resident_id
+    && sc.w == cfg.w
+    && sc.h == cfg.h;
+  sc.resident_id = 0;
+
+  // Upload inputs unless already resident in VRAM from mesh()
+  if !resident_hit {
+    queue.write_buffer(&sc.src_u32, 0, bytemuck::cast_slice(&data[..n]));
+    if let Some(d) = depth {
+      if d.len() < n {
+        return Err(format!("post depth length {} < {}", d.len(), n));
+      }
+      queue.write_buffer(&sc.depth_f32, 0, bytemuck::cast_slice(&d[..n]));
     }
-    queue.write_buffer(&sc.depth_f32, 0, bytemuck::cast_slice(&d[..n]));
   }
-  let has_emit = if let Some(e) = emit {
+  let has_emit = if resident_hit && emit.is_some() && sc.has_emit {
+    true
+  } else if let Some(e) = emit {
     if e.len() < n {
       return Err(format!("post emit length {} < {}", e.len(), n));
     }
@@ -997,5 +1049,5 @@ pub fn run_post_gpu(
 
   let out: Vec<u32> = read_buffer(device, &sc.staging_u32, n)?;
   data[..n].copy_from_slice(&out);
-  Ok(())
+  Ok(resident_hit)
 }

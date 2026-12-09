@@ -25,6 +25,13 @@ export interface Lit { sun: V3; sky: V3; dir: V3; lamps: Lamp[]; emit: Set<Color
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const unit = (a: V3): V3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
+/** Orthonormal basis (e1, e2) perpendicular to sun direction S. */
+export function sunBasis(S: V3): [V3, V3] {
+  const e1: V3 = Math.abs(S[2]) > 0.999 ? [1, 0, 0] : unit([S[1], -S[0], 0]);
+  const e2: V3 = unit([e1[1] * S[2] - e1[2] * S[1], e1[2] * S[0] - e1[0] * S[2], e1[0] * S[1] - e1[1] * S[0]]);
+  return [e1, e2];
+}
+
 /** What the sun sees, over the points from lo to hi across its rays, `res` cells along the longer side. */
 export class SunMap {
   readonly e1: V3; readonly e2: V3; readonly S: V3;
@@ -33,13 +40,13 @@ export class SunMap {
   /** the see-through things' map: the nearest one's depth and the share of the sun held back there */
   vdepth?: Float32Array; valpha?: Float32Array;
   /** `points(visit)` calls visit(x, y, z) for each point the map has to cover. */
-  constructor(S: V3, points: (visit: (x: number, y: number, z: number) => void) => void, res: number) {
+  constructor(S: V3, points: (visit: (x: number, y: number, z: number) => void) => void, res: number, uvInit?: [number, number, number, number]) {
     this.S = S;
     // two ways across the rays: level and the one up the slope
-    this.e1 = Math.abs(S[2]) > 0.999 ? [1, 0, 0] : unit([S[1], -S[0], 0]);
-    this.e2 = unit([this.e1[1] * S[2] - this.e1[2] * S[1], this.e1[2] * S[0] - this.e1[0] * S[2], this.e1[0] * S[1] - this.e1[1] * S[0]]);
-    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
-    const { e1, e2 } = this;
+    const [e1, e2] = sunBasis(S);
+    this.e1 = e1;
+    this.e2 = e2;
+    let u0 = uvInit ? uvInit[0] : Infinity, u1 = uvInit ? uvInit[1] : -Infinity, v0 = uvInit ? uvInit[2] : Infinity, v1 = uvInit ? uvInit[3] : -Infinity;
     points((x, y, z) => {
       const u = x * e1[0] + y * e1[1] + z * e1[2], v = x * e2[0] + y * e2[1] + z * e2[2];
       if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v;

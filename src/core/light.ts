@@ -24,6 +24,31 @@ export interface LightMasks {
   unlit?: Uint8Array;
 }
 
+export interface GpuLightSource {
+  f: Float32Array;
+  rgb: [number, number, number];
+  /** 0 = point lamp (p = [x, y, z]), 1 = directional (p = unit dir). */
+  kind: 0 | 1;
+  p: [number, number, number];
+}
+
+export interface GpuLightArgs {
+  img: Img;
+  L: Float32Array;
+  sources: GpuLightSource[];
+  emit: Set<Color>;
+  unlit?: Uint8Array;
+  gw: number;
+  gh: number;
+  cell: number;
+  smooth: boolean;
+  relief: number;
+  amb: [number, number, number];
+}
+
+/** Optional GPU acceleration hook installed by node/gpu.ts when `--gpu` is active. */
+export const gpuLighting: { apply?: (a: GpuLightArgs) => LightResult | undefined } = {};
+
 /** Light `img`; lamps are in image pixel coordinates. */
 export function applyLighting(img: Img, masks: LightMasks, lamps: Lamp[], o: LightingOpts, pal: Palette): LightResult {
   const { solid, wall, unlit } = masks;
@@ -53,8 +78,14 @@ export function applyLighting(img: Img, masks: LightMasks, lamps: Lamp[], o: Lig
   const L = new Float32Array(n * 3);
   // Normal-mapped images keep every source separately: each pixel needs the light's direction.
   const relief = img.norm ? Math.max(0, o.relief ?? 1) : 0;
-  const sources: { f: Float32Array; rgb: [number, number, number]; dir: (x: number, y: number) => [number, number, number] }[] = [];
-  const mix = (field: Float64Array, rgb: [number, number, number], dir: (x: number, y: number) => [number, number, number]) => {
+  const sources: (GpuLightSource & { dir: (x: number, y: number) => [number, number, number] })[] = [];
+  const mix = (
+    field: Float64Array,
+    rgb: [number, number, number],
+    kind: 0 | 1,
+    p: [number, number, number],
+    dir: (x: number, y: number) => [number, number, number],
+  ) => {
     const eased = relief ? new Float32Array(n) : undefined;
     for (let i = 0; i < n; i++) {
       if (field[i] <= 0) continue;
@@ -62,7 +93,7 @@ export function applyLighting(img: Img, masks: LightMasks, lamps: Lamp[], o: Lig
       if (eased) eased[i] = v;
       for (let k = 0; k < 3; k++) L[i * 3 + k] = Math.max(L[i * 3 + k], v * rgb[k]);
     }
-    if (eased) sources.push({ f: eased, rgb, dir });
+    if (eased) sources.push({ f: eased, rgb, kind, p, dir });
   };
   const rgbOf = (c: Color, k = 1): [number, number, number] => {
     const [r, g, b] = channels(c);
@@ -78,7 +109,8 @@ export function applyLighting(img: Img, masks: LightMasks, lamps: Lamp[], o: Lig
     const cx = Math.floor(l.x / cell), cy = Math.floor(l.y / cell);
     if (cx < 0 || cy < 0 || cx >= gw || cy >= gh) continue;
     const field = spread(gw, gh, solidCell, [cy * gw + cx], l.power, cell / l.r, keep, diag);
-    mix(field, rgbOf(l.color), (x, y) => unit(l.x - x, l.y - y, l.z ?? 8));
+    const lz = l.z ?? 8;
+    mix(field, rgbOf(l.color), 0, [l.x, l.y, lz], (x, y) => unit(l.x - x, l.y - y, lz));
   }
 
   const emit = new Set<Color>();
@@ -100,7 +132,7 @@ export function applyLighting(img: Img, masks: LightMasks, lamps: Lamp[], o: Lig
       by.get(c)!.add(Math.floor(Math.floor(i / img.w) / cell) * gw + Math.floor((i % img.w) / cell));
     }
     // ponytail: on normal maps it comes straight on, not from where it glows; per source if a relief reads wrong
-    for (const [c, cells] of by) mix(spread(gw, gh, solidCell, [...cells], P, cell / R, keep, diag), rgbOf(c), () => [0, 0, 1]);
+    for (const [c, cells] of by) mix(spread(gw, gh, solidCell, [...cells], P, cell / R, keep, diag), rgbOf(c), 1, [0, 0, 1], () => [0, 0, 1]);
   }
 
   const sky = o.sky ?? 0;
@@ -117,13 +149,18 @@ export function applyLighting(img: Img, masks: LightMasks, lamps: Lamp[], o: Lig
       const field = spread(gw, gh, solidCell, open, sky, cell / (o.skyReach ?? 24), keep, diag);
       // where the sky light comes from, on screen (y down), as `light` is everywhere else
       const [sx, sy] = o.skyDir ?? [0, -1], sd = unit(sx, sy, 1);
-      mix(field, rgbOf(color(o.skyColor, "skyColor")), () => sd);
+      mix(field, rgbOf(color(o.skyColor, "skyColor")), 1, sd, () => sd);
     }
   }
 
   const amb = o.ambient ?? 0;
-  const a = amb > 0 ? rgbOf(color(o.ambientColor, "ambientColor"), amb) : [0, 0, 0];
+  const a: [number, number, number] = amb > 0 ? rgbOf(color(o.ambientColor, "ambientColor"), amb) : [0, 0, 0];
   if (amb > 0) for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) L[i * 3 + k] = Math.max(L[i * 3 + k], a[k]);
+
+  if (gpuLighting.apply && (img.w * img.h >= 65_536 || (relief > 0 && sources.length > 0 && img.w * img.h >= 16_384))) {
+    const res = gpuLighting.apply({ img, L, sources, emit, unlit, gw, gh, cell, smooth: !!o.smooth, relief, amb: a });
+    if (res) return res;
+  }
 
   // Per-pixel value of a cell array (stride values per cell): blocky or bilinear between cell centers.
   const sample = (arr: Float32Array, stride: number, x: number, y: number, k: number): number => {

@@ -5,10 +5,10 @@ import { type RigDef, drawGuide, drawParts, figure, ik, readRig, turnRig } from 
 import { type View, perspective, road } from "./perspective.ts";
 import { solid } from "./solids.ts";
 import { model, turnFaces, turnPoint } from "./mesh.ts";
-import { Sdf, type V3, bare, boundsOf, compile, sdf } from "./sdf.ts";
+import { type Clock, type Compiled, Sdf, type V3, bare, boundsOf, compile, isEmpty, sdf } from "./sdf.ts";
 import { COMPASS, clocksOf, contactOf, headingsOf, mirrorSymmetric, topOf, turnLight, turnViews } from "./turnaround.ts";
 import { BLOCK_MATS, type Body, type Joints, type Pose, blocksOf, bodyOf, byHeading, gait, ik3, jointsOf, partsOf, solesOf, turned } from "./rig3d.ts";
-import { SURFACE_OPTS, VOXEL_OPTS, projection, surfaceSize } from "./surface.ts";
+import { type GpuBatchItem, SURFACE_OPTS, type SurfaceOpts, VOXEL_OPTS, collectSurfaceRays, preMarchBatch, projection, spread, surfaceSize } from "./surface.ts";
 import { Mesh3, Voxels, surfaceNets, voxelize } from "./grids.ts";
 import { parsePlySplats } from "./files3d.ts";
 import { VOLUME_OPTS } from "./volume.ts";
@@ -492,7 +492,7 @@ export class Project implements BuildCtx {
    * Set by a loader: builds kept on disk between commands (src/node/store.ts) under a key of all the project
    * read; `key` adds the asset's name, seed, time and clock. A build is kept with what it did (DiskLog).
    */
-  disk?: { get(key: string, opt: Record<string, boolean>): { out: BuildOut; log: DiskLog } | undefined; put(key: string, out: BuildOut, log: DiskLog, ms: number, skip?: (ms: number) => boolean): void };
+  disk?: { has?(key: string, opt: Record<string, boolean>): boolean; get(key: string, opt: Record<string, boolean>): { out: BuildOut; log: DiskLog } | undefined; put(key: string, out: BuildOut, log: DiskLog, ms: number, skip?: (ms: number) => boolean): void };
   /**
    * Set by a loader: a digest of what each of the art's top-level names holds (load.ts). Taken before the first build
    * made here, and again where a build would be found made or kept once art code ran since: changed, a build wrote what
@@ -555,6 +555,8 @@ export class Project implements BuildCtx {
   private failed = new Map<string, PxError>();
   /** Populates lazy rig3d() bounds directly from cached/worker Img results without running boundsOf(). */
   private rigHits = new WeakMap<AssetDef, (img: Img) => void>();
+  /** Multi-pose GPU pre-march collectors registered by rig3d() anims (active only when spread.gpuBatch is set). */
+  private rigPrep = new Map<string, { rigId: object; frames: number; collect: (frames: number[], seenPose: Set<string>, isCached: (fi: number) => boolean) => GpuBatchItem[] }>();
   /** Non-zero timestamp currently traced by traceFrame() (pxl steps --frame N / describe --frame N). */
   private traceT: number | undefined;
   /** Diagnostic messages emitted by art-file `log(...)` calls (printed by `pxl build` and `pxl shot`). */
@@ -1552,6 +1554,8 @@ export class Project implements BuildCtx {
         const stillRig = stillHook(o.draw) && !(o.parts && /\.animate\b|\.\s*(frame|phase|t|rand)\b/.test(String(o.parts)))
           && !(o.surface && Object.values(o.surface).some((v) => typeof v === "function"));
         const poseCache = new Map<string, { img: Img; headRef?: [string, number] }>();
+        const prepCache = new Map<string, { j0: Joints; P?: ReturnType<typeof partsOf>; field: Sdf }>();
+        const rigId = {};
         const copyImgInto = (dst: Img, src: Img) => {
           dst.data.set(src.data);
           if (src.norm) dst.norm = src.norm.slice();
@@ -1580,16 +1584,21 @@ export class Project implements BuildCtx {
             }
           }
           const scr = (q: number[]): [number, number] => [px + q[0], py - q[1] * SP - q[2] * CP];
-          const j0 = Object.assign(jointsOf(B, p, deg), { screen: scr, depth }), j = j0.roll ? Object.assign(turned(jointsOf(B, p, deg)), { screen: scr, depth }) : j0;
+          const prepKey = c.ox === 0 && c.oy === 0 && c.img.w === ms.w && c.img.h === ms.h
+            ? `${flat ? 1 : 0}|${deg}|${M.m}|${c.frame}` : undefined;
+          const pre = prepKey !== undefined ? prepCache.get(prepKey) : undefined;
+          if (pre) prepCache.delete(prepKey!);
+          const j0 = pre ? pre.j0 : Object.assign(jointsOf(B, p, deg), { screen: scr, depth });
+          const j = j0.roll ? Object.assign(turned(jointsOf(B, p, deg)), { screen: scr, depth }) : j0;
           let hd: { at: (x: number, y: number) => boolean; z: number } | undefined;
           let drawnField: Sdf | undefined;
           let headRef: [string, number] | undefined;
           if (flat) {
-            drawnField = blocksOf(B, j0);
+            drawnField = pre ? pre.field : blocksOf(B, j0);
             c.surface(drawnField, { view, ppm: 1, at, mats: BLOCK_MATS, outline: false, rim: false, shadows: false, ao: 0, inner: ink });
             ring(c);
           } else {
-            const P = partsOf((o.parts as (j: Joints, p: Pose) => unknown)(j0, p), j0);
+            const P = pre?.P ?? partsOf((o.parts as (j: Joints, p: Pose) => unknown)(j0, p), j0);
             drawnField = P.field;
             // ink: a line all round outside and on the part behind (the traveler's; `inner: "dark"` there the darkest tone of
             // the part behind instead); else surface()'s, on the shadow side
@@ -1723,6 +1732,54 @@ export class Project implements BuildCtx {
                 const def = this.assets.get(list[i])!;
                 if (pureRig) def.framePure = true;
                 if (!sized && !customSize) this.rigHits.set(def, (img) => { if (!sized && img.pivot) sized = { w: img.w, h: img.h, pivot: [img.pivot[0], img.pivot[1]] }; });
+                this.rigPrep.set(list[i], {
+                  rigId,
+                  frames: M.frames,
+                  collect: (frames, seenPose, isCached) => {
+                    const items: GpuBatchItem[] = [];
+                    try {
+                      const ms = moveSize(M), [px, py] = ms.pivot, at = [px + 0.5, py + 0.5];
+                      const scr = (q: number[]): [number, number] => [px + q[0], py - q[1] * SP - q[2] * CP];
+                      const surfOpts: SurfaceOpts = flat
+                        ? { view, ppm: 1, at, shadows: false, ao: 0 }
+                        : { view, ppm: 1, at, light, shadows: false, ao: 0, ...(o.surface as SurfaceOpts | undefined) };
+                      for (const fi of frames) {
+                        if (fi < 0 || fi >= M.frames || isCached(fi)) continue;
+                        const prepKey = `${flat ? 1 : 0}|${hd.deg}|${M.m}|${fi}`;
+                        if (prepCache.has(prepKey)) continue;
+                        const p = M.pose(M.frames > 1 ? fi : 0, hd.deg);
+                        if (stillRig && stillHook(M.draw)) {
+                          const pk = canonPose(p);
+                          if (pk !== undefined) {
+                            const ck = `${flat ? 1 : 0}|${hd.deg}|${ms.w}x${ms.h}@${px},${py}|${M.draw ? M.m : ""}|${pk}`;
+                            if (poseCache.has(ck) || seenPose.has(ck)) continue;
+                            seenPose.add(ck);
+                          }
+                        }
+                        let ft = 0;
+                        for (let k = 0; k < fi; k++) ft += Array.isArray(M.ms) ? M.ms[k] : M.ms;
+                        const clk: Clock = { t: ft, phase: M.frames > 0 ? fi / M.frames : 0, frame: fi, frames: M.frames };
+                        const j0 = Object.assign(jointsOf(B, p, hd.deg), { screen: scr, depth });
+                        const P = flat ? undefined : partsOf((o.parts as (j: Joints, p: Pose) => unknown)(j0, p), j0);
+                        const fld = flat ? blocksOf(B, j0) : P!.field;
+                        const C: Compiled = compile(fld, clk);
+                        if (isEmpty(C.lo, C.hi) || ![...C.lo, ...C.hi].every(Number.isFinite)) continue;
+                        const aimed = collectSurfaceRays({ w: ms.w, h: ms.h, ox: 0, oy: 0, k: 1 }, C.lo, C.hi, surfOpts);
+                        if (!aimed) continue;
+                        prepCache.set(prepKey, { j0, P, field: fld });
+                        items.push({
+                          field: fld,
+                          clock: clk,
+                          C,
+                          lip: C.lip * 1.05,
+                          rays: aimed.rays,
+                          req: { normals: true, shadows: aimed.shadows, ao: aimed.ao, light: aimed.light, soft: aimed.soft, lo: C.lo, hi: C.hi },
+                        });
+                      }
+                    } catch { /* let normal build surface exact user errors */ }
+                    return items;
+                  },
+                });
               }
             });
             // (the mirrors after what they mirror, so they play as it does)
@@ -2482,12 +2539,66 @@ export class Project implements BuildCtx {
     return [...this.assets.values()].some((d) => d.name !== name && has(d.items));
   }
 
+  private resolveRigBase(raw: string): string | undefined {
+    let name = this.resolve(raw);
+    for (let d = 0; d < 6; d++) {
+      if (this.rigPrep.has(name)) return name;
+      const def = this.assets.get(name);
+      if (!def?.opts.base) return undefined;
+      name = this.resolve(def.opts.base, def.ns ?? "");
+    }
+    return undefined;
+  }
+
+  /**
+   * Pre-march a batch of rig3d anim poses on GPU in chunked single dispatches (active only when --gpu is on).
+   * Skips frames already cached in memory or on disk, and deduplicates identical hold poses.
+   */
+  preMarchAssets(names: string[], opts: { frames?: number[]; maxFrames?: number; seed?: number } = {}): number {
+    if (!spread.gpuBatch || !this.rigPrep.size || (opts.seed ?? 0) !== 0) return 0;
+    const maxFrames = opts.maxFrames ?? 600;
+    const seenAssets = new Set<string>();
+    const seenByRig = new Map<object, Set<string>>();
+    const batch: GpuBatchItem[] = [];
+    for (const raw of names) {
+      const name = this.resolveRigBase(raw);
+      if (!name || seenAssets.has(name)) continue;
+      const entry = this.rigPrep.get(name)!;
+      seenAssets.add(name);
+      const adef = this.assets.get(name)!;
+      const tl = animTimeline(adef);
+      const durs = tl.durations ?? [];
+      const n = Math.min(entry.frames, maxFrames);
+      const frames = opts.frames ? opts.frames.filter((f) => f >= 0 && f < n) : Array.from({ length: n }, (_, k) => k);
+      if (!frames.length) continue;
+      let seenPose = seenByRig.get(entry.rigId);
+      if (!seenPose) seenByRig.set(entry.rigId, (seenPose = new Set()));
+      const isCached = (fi: number): boolean => {
+        let t = 0;
+        for (let k = 0; k < fi; k++) t += durs[k] ?? tl.step;
+        const key = name + (t ? `#${t}` : "");
+        if (this.cache.has(key) || this.timed.has(key)) return true;
+        if (this.disk?.has && !this.stub && this.disk.has(key, this.opt)) return true;
+        return false;
+      };
+      batch.push(...entry.collect(frames, seenPose, isCached));
+    }
+    return batch.length ? preMarchBatch(batch) : 0;
+  }
+
+  /** Whether an asset (or its mirrored/base ancestor) has a registered GPU multi-pose pre-march collector. */
+  hasRigBatch(name: string): boolean {
+    return this.rigPrep.size > 0 && this.resolveRigBase(name) !== undefined;
+  }
+
   /**
    * One full loop of an animated asset as [{ img, ms }]; [] for still assets. `guide` is the frame
    * with its reference layers over it, when it has any (previews only).
    */
   frames(name: string, seed = 0, max = 600): { img: Img; ms: number; t: number; guide?: Img }[] {
-    this.handOut(this.resolve(name), seed, undefined, max);
+    const resolved = this.resolve(name);
+    this.handOut(resolved, seed, undefined, max);
+    if (seed === 0 && spread.gpuBatch) this.preMarchAssets([resolved], { maxFrames: max });
     const tl = this.build(name, seed).anim;
     if (!tl) return [];
     const at = (t: number, ms: number) => {

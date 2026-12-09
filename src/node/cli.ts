@@ -37,7 +37,7 @@ import { listProject, listText } from "./list.ts";
 import { readMedia } from "./media.ts";
 import { study } from "../core/study.ts";
 import { profileReport, profiled } from "./profile.ts";
-import { enableGpu, enableGpuFromEnv } from "./gpu.ts";
+import { enableGpu, enableGpuFromEnv, gpuStats, isGpuActive } from "./gpu.ts";
 
 const USAGE = `pxl — pixel-art DSL
 
@@ -65,7 +65,7 @@ const USAGE = `pxl — pixel-art DSL
       its own height at the px a meter; in the genre's tones and ink; a cell alone (side, topdown at 45 degrees, iso, hd2d):
       3 tones at 16-32 px. Built to out/_draft/ (or DIR): the ✎ draft to clean by hand, or ◐ to look
       at. A 2D entry is redrawn simpler at a new density, never drafted.
-  pxl build <art.px.js> [--out DIR] [--only a,b] [--all] [--scale N] [--share N [--bg #hex]] [--no-preview] [--aseprite] [--list] [--every N] [--profile] [--world] [--quiet | -q]
+  pxl build <art.px.js> [--out DIR] [--only a,b] [--all] [--scale N] [--share N [--bg #hex]] [--no-preview] [--aseprite] [--list] [--every N] [--profile] [--world] [--gpu] [--gpu-adapter NAME] [--quiet | -q]
       Build PNGs (out/sprites, out/scenes, out/anims strips + JSON + GIF, sheets + JSON) and
       previews (out/_preview; animated assets also get a .gif): the file's own assets, sheets and
       scenes (what they use from its includes drawn in them); what an included file defines only
@@ -85,8 +85,8 @@ const USAGE = `pxl — pixel-art DSL
       and in pxl, the slowest files written (bytes and ms), and the traced fields marched again at every build, not kept: a function in them
       not pure(). --world: a scene with a camera as its whole world, the camera's box on it (a
       magenta line) each frame.
-  pxl serve <art.px.js> [--port 4321] [--out DIR | --no-out] [--no-preview]
-      Live viewer: rebuilds on save and replays each asset's painting steps.
+  pxl serve <art.px.js> [--port 4321] [--out DIR | --no-out] [--no-preview] [--gpu] [--gpu-adapter NAME]
+      Live viewer: rebuilds on save and replays each asset's painting steps (with --gpu, keeps GPU context warm across reloads).
   pxl ascii <art.px.js> <name...> [--frame N] [--trim] [--anchor] [--parts] [--at x,y,w,h]
       Print one or more assets as palette keys with x/y rulers (multiple names separated by === name ===; anims: every frame; --frame N: that one); a color
       the palette hasn't (a swap's) as the key the swap gave it, else a free one, said under the grid.
@@ -140,7 +140,7 @@ const USAGE = `pxl — pixel-art DSL
       One that changes nothing says so; one that never will (a flip of its own mirror, z in a layer
       sorted by y) is refused, saying why. --dry: the source lines it would change (- now, + after)
       and what would change in the picture, nothing written.
-  pxl check <art.px.js> [name...] [--frame N] [--readings] [--fix] [--edges] [--profile]
+  pxl check <art.px.js> [name...] [--frame N] [--readings] [--fix] [--edges] [--profile] [--gpu] [--gpu-adapter NAME]
       Every check describe makes that can warn (facing, front marker, lit side, parallel parts, feet
       on the ground, lettering), on every scene and rig the file defines (not those it includes, or
       just the named assets) and the front marker of any other asset that has one, from one load: the
@@ -270,9 +270,11 @@ Art files may be .js or .ts. Default out dir: <art file dir>/out. A build that t
 frame) is kept on disk and read back by a later command making the same build; --no-cache (any command)
 or PXL_CACHE=0 builds everything. PXL_THREADS=N forces how many threads march a big trace of a pure()
 field, PXL_WORKERS=N how many worker threads check and build share a file's builds among (1: one thread).
---gpu (or PXL_GPU=1) enables optional Rust wgpu GPU acceleration for post(), volume() and big surface()
-SDFs when the native addon is built (npm run build:gpu); --gpu-adapter <name> (or PXL_GPU=<name>) picks
-a specific GPU adapter. What is kept and when not, where, and how those numbers are found: pxl help "kept builds".`;
+--gpu (or PXL_GPU=1) enables optional Rust wgpu GPU acceleration for post(), mesh(), Img.scale(),
+lighting(), glow(), splats(), volume(), and surface() SDFs (including multi-pose batching and warm
+persistence across pxl serve --gpu reloads) when the native addon or @pxl/gpu-<platform>-<arch>
+package is available (npm run build:gpu); --gpu-adapter <name> (or PXL_GPU=<name>) picks a specific
+GPU adapter. What is kept and when not, where, and how those numbers are found: pxl help "kept builds".`;
 
 interface Args {
   cmd?: string;
@@ -1347,7 +1349,8 @@ export async function main(argv: string[]): Promise<number> {
       }
       case "serve": {
         const s = await serve(file, { port: a.port, out: a.out === false ? false : outDir, preview: a.preview });
-        console.log(`pxl live viewer: ${s.url}  (watching ${file}; Ctrl+C to stop)`);
+        const gpuNote = isGpuActive() ? `; GPU: ${gpuStats.adapter} (${gpuStats.backend}), warm across reloads` : "";
+        console.log(`pxl live viewer: ${s.url}  (watching ${file}${gpuNote}; Ctrl+C to stop)`);
         return await new Promise<number>(() => {});
       }
       default: {

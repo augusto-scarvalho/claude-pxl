@@ -17,6 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { loadProject } from "./load.ts";
 import { drawnWith, genreRoles, members } from "./lib.ts";
 import { FLAWS, jointsOf, poseFlaws, viewRows, viewWarnings } from "../core/rig3d.ts";
+import { spread } from "../core/surface.ts";
 
 /**
  * --edges's words for an asset's frames: each kind of edge flaw found, how many, where (frame by frame, once).
@@ -467,7 +468,27 @@ export function checkProject(p: Project, opts: { names?: string[]; frame?: numbe
     if (!d || p.rigs.has(n) || d.kind === "scene" || (d.kind === "anim" && d.opts.world)) continue;
     if (d.kind === "anim" && d.opts.genre !== undefined) p.handOut(n); else p.elsewhere.ahead([[n, 0, 0]]);
   }
-  for (const name of opts.names ?? p.order.filter(own)) {
+  const checkList = opts.names ?? p.order.filter(own);
+  const batchedRig = new Set<string>();
+  for (let ci = 0; ci < checkList.length; ci++) {
+    if (spread.gpuBatch && !batchedRig.has(checkList[ci]) && p.hasRigBatch(checkList[ci])) {
+      const win: string[] = [];
+      for (let end = ci; end < checkList.length && win.length < 32; end++) {
+        const cn = checkList[end];
+        if (!batchedRig.has(cn) && p.hasRigBatch(cn)) {
+          win.push(cn);
+          batchedRig.add(cn);
+        }
+      }
+      const allFramesWin = win.filter((cn) => {
+        const d = p.assets.get(cn);
+        return d?.kind === "anim" && (d.opts.genre !== undefined || !!opts.edges);
+      });
+      const frame0Win = win.filter((cn) => !allFramesWin.includes(cn));
+      if (allFramesWin.length) p.preMarchAssets(allFramesWin);
+      if (frame0Win.length) p.preMarchAssets(frame0Win, { frames: [0] });
+    }
+    const name = checkList[ci];
     const def = p.assets.get(name);
     if (!def) throw new PxError(`unknown asset '${name}'`);
     const rig = p.rigs.get(name), steps = rampSteps(def.pal);

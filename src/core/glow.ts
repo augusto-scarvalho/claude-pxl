@@ -8,6 +8,30 @@ import type { GlowOpts } from "./model.ts";
 import type { Palette } from "./palette.ts";
 import { bayer, colorList, regionPred } from "./util.ts";
 
+export interface GpuGlowArgs {
+  img: Img;
+  keyed: Uint32Array;
+  cellSrc: Uint32Array;
+  tileHas: Uint32Array;
+  tw: number;
+  th: number;
+  gw: number;
+  gh: number;
+  K: number;
+  r: number;
+  R: number;
+  bands: number;
+  strength: number;
+  singleColor: boolean;
+  tintRgb: [number, number, number];
+  src: Set<Color>;
+  kept: Set<Color>;
+  rampMode: boolean;
+}
+
+/** Optional GPU acceleration hook installed by node/gpu.ts when `--gpu` is active. */
+export const gpuGlow: { apply?: (a: GpuGlowArgs) => { img?: Img; weight?: Float32Array } | undefined } = {};
+
 /**
  * Return `img` with a halo around every pixel whose color is one of `keys` (keys or colors, or a 3D
  * material's: its ramp, what surface() drew it in). `keyed` gives each pixel's palette color when `img`
@@ -40,79 +64,117 @@ export function applyGlow(img: Img, keys: string | string[] | { ramp: string | s
     tint = c;
   }
 
-  // Precompute the circular falloff kernel once (avoids Math.hypot / Math.pow in the inner loop).
+  // Resolve source color per art-pixel cell (when K > 1, sample the block's center pixel).
   const { w, h, data } = img;
   const gw = K > 1 ? Math.ceil(w / K) : w, gh = K > 1 ? Math.ceil(h / K) : h;
   const R = Math.ceil(r);
-  const kdx: number[] = [], kdy: number[] = [], kf: number[] = [];
-  for (let dy = -R; dy <= R; dy++)
-    for (let dx = -R; dx <= R; dx++) {
-      const d = Math.hypot(dx, dy);
-      if (d > r) continue;
-      let f = (1 - d / (r + 1)) ** 2;
-      if (bands) f = Math.ceil(f * bands) / bands;
-      kdx.push(dx); kdy.push(dy); kf.push(f);
-    }
-  const kn = kf.length;
-
-  // Resolve source color per art-pixel cell (when K > 1, sample the block's center pixel),
-  // then skip strictly interior cells surrounded on all 4 sides by the exact same effective glow color:
-  // since glow takes the per-pixel max, interior cells are strictly dominated by their border neighbors.
   const cellSrc = new Uint32Array(gw * gh); // 0 = not glowing, else effective Color (tint ?? c)
   const singleColor = tint !== undefined || src.size === 1;
   const [tr, tg, tb] = tint !== undefined ? channels(tint) : src.size === 1 ? channels([...src][0]) : [0, 0, 0];
-  for (let gy = 0; gy < gh; gy++) {
-    const sy = Math.min(h - 1, gy * K + (K >> 1));
-    for (let gx = 0; gx < gw; gx++) {
-      const sx = Math.min(w - 1, gx * K + (K >> 1));
-      const c = keyed[sy * w + sx];
-      if (!src.has(c) || (inside && !inside(sx, sy))) continue;
-      cellSrc[gy * gw + gx] = tint ?? c;
+  const wantGpu = !!gpuGlow.apply;
+  const tw = wantGpu ? ((gw + 15) >> 4) : 0, th = wantGpu ? ((gh + 15) >> 4) : 0;
+  const tileHas = wantGpu ? new Uint32Array(tw * th) : undefined;
+  let activeCells = 0;
+  const srcArr = [...src];
+  if (srcArr.length === 0) return img.copy();
+  if (K === 1 && !inside && srcArr.length <= 4) {
+    const s0 = srcArr[0], s1 = srcArr[1] ?? s0, s2 = srcArr[2] ?? s0, s3 = srcArr[3] ?? s0;
+    for (let gy = 0; gy < gh; gy++) {
+      const row = gy * gw;
+      const tyRow = wantGpu ? (gy >> 4) * tw : 0;
+      for (let gx = 0; gx < gw; gx++) {
+        const c = keyed[row + gx];
+        if (c !== s0 && c !== s1 && c !== s2 && c !== s3) continue;
+        cellSrc[row + gx] = tint ?? c;
+        activeCells++;
+        if (tileHas) tileHas[tyRow + (gx >> 4)] = 1;
+      }
+    }
+  } else {
+    for (let gy = 0; gy < gh; gy++) {
+      const sy = Math.min(h - 1, gy * K + (K >> 1));
+      const tyRow = wantGpu ? (gy >> 4) * tw : 0;
+      for (let gx = 0; gx < gw; gx++) {
+        const sx = Math.min(w - 1, gx * K + (K >> 1));
+        const c = keyed[sy * w + sx];
+        if (!src.has(c) || (inside && !inside(sx, sy))) continue;
+        cellSrc[gy * gw + gx] = tint ?? c;
+        activeCells++;
+        if (tileHas) tileHas[tyRow + (gx >> 4)] = 1;
+      }
     }
   }
+  if (activeCells === 0) return img.copy();
 
-  // Strongest contribution per cell (max, like lamps), weight falling off as (1 - d/r)^2.
-  const weight = new Float32Array(gw * gh);
-  const rgb = singleColor ? undefined : new Float32Array(gw * gh * 3);
-  for (let gy = 0; gy < gh; gy++) {
-    const row = gy * gw;
-    for (let gx = 0; gx < gw; gx++) {
-      const eff = cellSrc[row + gx];
-      if (!eff) continue;
-      // Interior skip: if all 4 cardinal neighbors carry the exact same effective glow color,
-      // every pixel other than (gx, gy) itself is closer to at least one neighbor, so this cell
-      // cannot win max anywhere else (still record its own cell for mixed K > 1 blocks).
-      if (gx > 0 && gx < gw - 1 && gy > 0 && gy < gh - 1 &&
-        cellSrc[row + gx - 1] === eff && cellSrc[row + gx + 1] === eff &&
-        cellSrc[row - gw + gx] === eff && cellSrc[row + gw + gx] === eff) {
-        const i = row + gx;
-        weight[i] = 1;
-        if (!singleColor) {
-          const o3 = i * 3, cr = eff >>> 24, cg = (eff >>> 16) & 255, cb = (eff >>> 8) & 255;
-          if (cr > rgb![o3]) rgb![o3] = cr;
-          if (cg > rgb![o3 + 1]) rgb![o3 + 1] = cg;
-          if (cb > rgb![o3 + 2]) rgb![o3 + 2] = cb;
-        }
-        continue;
+  const estKernel = Math.ceil(Math.PI * r * r);
+  let weight: Float32Array | undefined;
+  let rgb: Float32Array | undefined;
+
+  if (gpuGlow.apply && tileHas && (w * h >= 65_536 || (gw * gh >= 16_384 && activeCells * estKernel >= 100_000))) {
+    const gpuRes = gpuGlow.apply({
+      img, keyed, cellSrc, tileHas, tw, th, gw, gh, K, r, R, bands, strength,
+      singleColor, tintRgb: [tr, tg, tb], src, kept, rampMode: !!o.ramp,
+    });
+    if (gpuRes?.img) return gpuRes.img;
+    if (gpuRes?.weight) weight = gpuRes.weight;
+  }
+
+  if (!weight) {
+    // Precompute the circular falloff kernel once (avoids Math.hypot / Math.pow in the inner loop).
+    const kdx: number[] = [], kdy: number[] = [], kf: number[] = [];
+    for (let dy = -R; dy <= R; dy++)
+      for (let dx = -R; dx <= R; dx++) {
+        const d = Math.hypot(dx, dy);
+        if (d > r) continue;
+        let f = (1 - d / (r + 1)) ** 2;
+        if (bands) f = Math.ceil(f * bands) / bands;
+        kdx.push(dx); kdy.push(dy); kf.push(f);
       }
-      if (singleColor) {
-        for (let k = 0; k < kn; k++) {
-          const x = gx + kdx[k], y = gy + kdy[k];
-          if (x < 0 || x >= gw || y < 0 || y >= gh) continue;
-          const i = y * gw + x, f = kf[k];
-          if (f > weight[i]) weight[i] = f;
+    const kn = kf.length;
+
+    // Strongest contribution per cell (max, like lamps), weight falling off as (1 - d/r)^2.
+    weight = new Float32Array(gw * gh);
+    rgb = singleColor ? undefined : new Float32Array(gw * gh * 3);
+    for (let gy = 0; gy < gh; gy++) {
+      const row = gy * gw;
+      for (let gx = 0; gx < gw; gx++) {
+        const eff = cellSrc[row + gx];
+        if (!eff) continue;
+        // Interior skip: if all 4 cardinal neighbors carry the exact same effective glow color,
+        // every pixel other than (gx, gy) itself is closer to at least one neighbor, so this cell
+        // cannot win max anywhere else (still record its own cell for mixed K > 1 blocks).
+        if (gx > 0 && gx < gw - 1 && gy > 0 && gy < gh - 1 &&
+          cellSrc[row + gx - 1] === eff && cellSrc[row + gx + 1] === eff &&
+          cellSrc[row - gw + gx] === eff && cellSrc[row + gw + gx] === eff) {
+          const i = row + gx;
+          weight[i] = 1;
+          if (!singleColor) {
+            const o3 = i * 3, cr = eff >>> 24, cg = (eff >>> 16) & 255, cb = (eff >>> 8) & 255;
+            if (cr > rgb![o3]) rgb![o3] = cr;
+            if (cg > rgb![o3 + 1]) rgb![o3 + 1] = cg;
+            if (cb > rgb![o3 + 2]) rgb![o3 + 2] = cb;
+          }
+          continue;
         }
-      } else {
-        const cr = eff >>> 24, cg = (eff >>> 16) & 255, cb = (eff >>> 8) & 255;
-        for (let k = 0; k < kn; k++) {
-          const x = gx + kdx[k], y = gy + kdy[k];
-          if (x < 0 || x >= gw || y < 0 || y >= gh) continue;
-          const i = y * gw + x, f = kf[k];
-          if (f > weight[i]) weight[i] = f;
-          const o3 = i * 3, fr = f * cr, fg = f * cg, fb = f * cb;
-          if (fr > rgb![o3]) rgb![o3] = fr;
-          if (fg > rgb![o3 + 1]) rgb![o3 + 1] = fg;
-          if (fb > rgb![o3 + 2]) rgb![o3 + 2] = fb;
+        if (singleColor) {
+          for (let k = 0; k < kn; k++) {
+            const x = gx + kdx[k], y = gy + kdy[k];
+            if (x < 0 || x >= gw || y < 0 || y >= gh) continue;
+            const i = y * gw + x, f = kf[k];
+            if (f > weight[i]) weight[i] = f;
+          }
+        } else {
+          const cr = eff >>> 24, cg = (eff >>> 16) & 255, cb = (eff >>> 8) & 255;
+          for (let k = 0; k < kn; k++) {
+            const x = gx + kdx[k], y = gy + kdy[k];
+            if (x < 0 || x >= gw || y < 0 || y >= gh) continue;
+            const i = y * gw + x, f = kf[k];
+            if (f > weight[i]) weight[i] = f;
+            const o3 = i * 3, fr = f * cr, fg = f * cg, fb = f * cb;
+            if (fr > rgb![o3]) rgb![o3] = fr;
+            if (fg > rgb![o3 + 1]) rgb![o3 + 1] = fg;
+            if (fb > rgb![o3 + 2]) rgb![o3 + 2] = fb;
+          }
         }
       }
     }

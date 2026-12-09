@@ -8,7 +8,8 @@
 // should hold over the loop, run by pxl check).
 import { BUILDERS, type Built, atPpm, drawnPpm, partSeed, ppmFor, remakes, takesPpm } from "./builders.ts";
 import { PxError } from "./errors.ts";
-import { type Clock, Density, STILL, Sdf, type V3, compile, compileDensity } from "./sdf.ts";
+import { type Clock, Density, STILL, Sdf, type V3, compile, compileDensity, isEmpty } from "./sdf.ts";
+import { type GpuBatchItem, type SurfaceOpts, collectSurfaceRays, preMarchBatch, spread } from "./surface.ts";
 import { peel, scatter } from "./scatter.ts";
 import type { Splats } from "./splats.ts";
 import { type Voxels, surfaceNets } from "./grids.ts";
@@ -412,6 +413,8 @@ type Drawers = {
   volume: (d: Density, o: Record<string, unknown>) => void; decal: (name: string, o: Record<string, unknown>) => void; clock: Clock;
   /** the canvas's px to a pixel of the art (a scene's `pixel`) */
   k?: number;
+  /** canvas dimensions for multi-part GPU pre-march batching */
+  canvas?: { w: number; h: number; ox: number; oy: number; k?: number };
 };
 /** A world, or a field or a built thing (make3d's) as a world of one part, "thing" (made once each). */
 const ONE = new WeakMap<object, World>();
@@ -446,6 +449,30 @@ export function drawWorld(thing: unknown, o: Draw3dOpts, d: Drawers): void {
   // the px to the meter each part is drawn at (through a camera, where it stands at rest): what its builder takes
   const K = o.pixel ?? d.k ?? 1, ppms = new Map<string, number | undefined>();
   const ppmOf = (n: string) => { if (!ppms.has(n)) { const p = W.place(n); ppms.set(n, drawnPpm(o.view, o.ppm, [p[0] + off[0], p[1] + off[1], p[2] + off[2]], K)); } return ppms.get(n); };
+  if (spread.gpuBatch && d.canvas) {
+    const batchItems: GpuBatchItem[] = [];
+    for (const n of names) {
+      const b = W.built(n, ppmOf(n)), f0 = b.field, as = W.spec.parts[n].as ?? o.as ?? "surface";
+      if (!f0 || as !== "surface") continue;
+      const where: SurfaceOpts = { ...(o.surface as SurfaceOpts | undefined), ...(base as SurfaceOpts), at: at(n), part: n };
+      const f = atPpm(f0, drawnPpm(where.view, where.ppm, where.at, where.pixel ?? d.canvas.k ?? 1))?.field ?? f0;
+      try {
+        const C = compile(f, d.clock);
+        if (isEmpty(C.lo, C.hi) || ![...C.lo, ...C.hi].every(Number.isFinite)) continue;
+        const aimed = collectSurfaceRays(d.canvas, C.lo, C.hi, where);
+        if (!aimed) continue;
+        batchItems.push({
+          field: f,
+          clock: d.clock,
+          C,
+          lip: C.lip * 1.05,
+          rays: aimed.rays,
+          req: { normals: true, shadows: aimed.shadows, ao: aimed.ao, light: aimed.light, soft: aimed.soft, lo: C.lo, hi: C.hi },
+        });
+      } catch { /* let normal drawSurface handle any option validation error */ }
+    }
+    if (batchItems.length >= 2) preMarchBatch(batchItems);
+  }
   for (const n of names) {
     const b = W.built(n, ppmOf(n)), f = b.field, as = W.spec.parts[n].as ?? o.as ?? "surface", where = { ...base, at: at(n), mats: own(n), part: n };
     if (!f) continue;

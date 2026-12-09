@@ -1,5 +1,5 @@
 import { type Color, LIN, TRANSPARENT, oklab, toHex } from "./color.ts";
-import { Img, parseBlob } from "./image.ts";
+import { Img, clearVram, parseBlob } from "./image.ts";
 import type { Palette, Resolved } from "./palette.ts";
 import { PxError } from "./errors.ts";
 import { glyph, lineWidth } from "./font.ts";
@@ -193,6 +193,7 @@ export class Canvas {
       else if (this.below.data[i] !== TRANSPARENT) e.under++;
     }
     this.img.data[i] = c;
+    clearVram(this.img);
     return true;
   }
 
@@ -1017,6 +1018,7 @@ export class Canvas {
     // in mesh()'s depth: if the spell tested per-primitive world depth via setDepth(), occluded pixels were already skipped;
     // otherwise (depth: "single" or custom spells without setDepth), fall back to the single head-depth pass
     if (before && !usedDepth) for (let i = 0; i < d.length; i++) if (D![i] < z! && d[i] !== before.d[i]) { d[i] = before.d[i]; if (e) e[i] = before.e?.[i] ?? 0; }
+    clearVram(this.img);
     for (const l of s.lights(this.t)) if (l.power > 0) this.lamp(l.x * k, l.y * k, { r: Math.max(1, l.r * k), power: l.power, color: l.color });
     const f = s.flash(this.t);
     if (f) this.effect("tint", f);
@@ -1035,6 +1037,7 @@ export class Canvas {
     if (!Number.isFinite(sx) || !Number.isFinite(sy)) throw new PxError(`shake(spell) or c.shake(dx, dy): a spell, or px to throw the picture, got ${JSON.stringify([by, dy])}`);
     const d = this.img.data, { w, h } = this.img;
     if (sx || sy) {
+      clearVram(this.img);
       for (const arr of [d, this.img.emit]) {
         if (!arr) continue;
         const src = arr.slice();
@@ -1341,6 +1344,7 @@ export class Canvas {
       mesh: (v, faces, m, o) => this.mesh(v as Partial<View>, faces, m as Record<string, Material>, { ...o, over: true } as MeshOpts),
       volume: (dd, o) => drawVolume(self, dd, o as VolumeOpts), decal: (n, o) => drawDecal(this as unknown as Parameters<typeof drawDecal>[0], n, o as DecalOpts),
       clock: { t: this.t, phase: this.frames > 0 ? this.frame / this.frames : 0, frame: this.frame, frames: this.frames }, k: this.k,
+      canvas: { w: this.img.w, h: this.img.h, ox: this.ox, oy: this.oy, k: this.k },
     });
   }
 
@@ -1412,6 +1416,7 @@ export class Canvas {
       }
       const n = out.norm && this.img.norm, e = out.emit && (this.img.emit ??= new Uint8Array(this.img.w * this.img.h));
       this.img.data.set(out.data);
+      clearVram(this.img);
       if (n) n.set(out.norm!);
       if (e) e.set(out.emit!);
       return;

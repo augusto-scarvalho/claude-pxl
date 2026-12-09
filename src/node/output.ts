@@ -16,6 +16,7 @@ import { encodePng } from "./png.ts";
 import { encodeGlb, encodeObj, encodePly, encodeVox, readGlb, readObj, readPly, readVox } from "../core/files3d.ts";
 import { Splats } from "../core/splats.ts";
 import { type Mesh3, Voxels } from "../core/grids.ts";
+import { spread } from "../core/surface.ts";
 
 export interface OutputOptions {
   /** Only these assets/sheets (default: the file's own, as `written` lists them). */
@@ -120,7 +121,11 @@ export function packedSheet(p: Project, s: SheetDef): { items: { name: string; i
     o.sockets = Object.fromEntries(Object.entries(img.sockets).map(([k, v]) => [sockMap[k] ?? k, v]));
     return o;
   };
-  for (const name of p.sheetNames(s)) {
+  const sNames = p.sheetNames(s);
+  if (spread.gpuBatch) {
+    for (let i = 0; i < sNames.length; i += 24) p.preMarchAssets(sNames.slice(i, i + 24));
+  }
+  for (const name of sNames) {
     const outName = rename?.[name] ?? (s.ns && name.startsWith(s.ns) ? rename?.[name.slice(s.ns.length)] : undefined) ?? name;
     const fr = p.drawn(name);
     if (!fr.length) { items.push({ name: outName, img: mapImg(p.image(name)) }); continue; }
@@ -241,7 +246,18 @@ export function writeOutputs(p: Project, out: string, opts: OutputOptions = {}):
     writePng(join(out, dir, o + ".png"), img());
     return true;
   };
+  const batchedRig = new Set<string>();
   for (let idx = 0; idx < names.length; idx++) {
+    if (spread.gpuBatch && !batchedRig.has(names[idx]) && p.hasRigBatch(names[idx])) {
+      const win: string[] = [];
+      for (let end = idx; end < names.length && win.length < 32; end++) {
+        if (!batchedRig.has(names[end]) && p.hasRigBatch(names[end])) {
+          win.push(names[end]);
+          batchedRig.add(names[end]);
+        }
+      }
+      p.preMarchAssets(win);
+    }
     const n = names[idx], def = p.assets.get(n)!, t0 = performance.now();
     try {
       const b = p.build(n);
