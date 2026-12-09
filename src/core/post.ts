@@ -157,6 +157,36 @@ export const gpuPost: {
   apply?: (img: Img, o: PostOpts, fogColor: Color | null, frame: number) => boolean;
 } = {};
 
+/**
+ * Sample the focal plane depth around `[fc, fr]` using a symmetric 5x5 patch median.
+ * Preserves the exact center depth on flat or sloped ground while ignoring tiny transient foreground
+ * sprites or particles (such as a flying leaf crossing the exact focus pixel for a single frame).
+ * Returns `Infinity` when the center pixel itself has no drawn depth (empty sky).
+ */
+export function focusDepth(D: Float32Array, w: number, h: number, fc: number, fr: number, pixel = 1): number {
+  const cx = Math.max(0, Math.min(w - 1, Math.floor(fc)));
+  const cy = Math.max(0, Math.min(h - 1, Math.floor(fr)));
+  const center = D[cy * w + cx];
+  if (!(center < Infinity)) return Infinity;
+  // Span ±4 art-pixels (5x5 grid with 2-art-px step), clamped for small canvases
+  const step = Math.max(1, Math.min(Math.max(2, pixel * 2), Math.floor(Math.min(w, h) / 10)));
+  const samples: number[] = [];
+  for (let dy = -2; dy <= 2; dy++) {
+    const y = cy + dy * step;
+    if (y < 0 || y >= h) continue;
+    const row = y * w;
+    for (let dx = -2; dx <= 2; dx++) {
+      const x = cx + dx * step;
+      if (x < 0 || x >= w) continue;
+      const v = D[row + x];
+      if (v < Infinity) samples.push(v);
+    }
+  }
+  if (!samples.length) return center;
+  samples.sort((a, b) => a - b);
+  return samples[samples.length >> 1];
+}
+
 /** `pal`: the palette the picture goes back to; `frame`: the clock's frame, for the grain. */
 export function applyPost(img: Img, o: PostOpts, fogColor: Color | null, pal?: Palette, frame = 0): void {
   const { w, h } = img, n = w * h, D = img.depth, E = img.emit;
@@ -169,11 +199,13 @@ export function applyPost(img: Img, o: PostOpts, fogColor: Color | null, pal?: P
     const { from, to, max = 0.6 } = o.fog;
     if (fogColor === null || !Number.isFinite(from) || !(to > from) || !num(max, 0, 1)) throw new PxError(`post: fog is { color, from, to, max? }: a color, the depth in m where the haze starts and where it reaches max (0..1, default 0.6), got ${JSON.stringify(o.fog)}`);
   }
+  const K = o.pixel ?? 1;
+  if (!(Number.isInteger(K) && K >= 1)) throw new PxError(`post: pixel is how many px an art pixel takes, a whole number from 1, got ${JSON.stringify(o.pixel)}`);
   let fd = 0;
   if (o.blur) {
     const [fc, fr] = o.focus ?? [w >> 1, h >> 1];
     if (!(Number.isFinite(fc) && Number.isFinite(fr))) throw new PxError(`post: focus is the pixel [col, row] whose depth is sharp, got ${JSON.stringify(o.focus)}`);
-    fd = D![Math.max(0, Math.min(h - 1, Math.floor(fr))) * w + Math.max(0, Math.min(w - 1, Math.floor(fc)))];
+    fd = focusDepth(D!, w, h, fc, fr, K);
     if (!(fd < Infinity)) throw new PxError(`post: mesh() drew nothing at the focus [${fc}, ${fr}]: focus on a pixel of its ground or things`);
   }
   if (o.bloom) {
@@ -183,8 +215,6 @@ export function applyPost(img: Img, o: PostOpts, fogColor: Color | null, pal?: P
       throw new PxError(`post: bloom is a strength, or { above (0..1), r (px), strength }, or Three's { above, strength, levels (1..8), spread (0..1) }, got ${JSON.stringify(o.bloom)}`);
     if (bo.levels !== undefined && bo.r !== undefined) throw new PxError("post: bloom's levels set their own sizes: give levels or r, not both");
   }
-  const K = o.pixel ?? 1;
-  if (!(Number.isInteger(K) && K >= 1)) throw new PxError(`post: pixel is how many px an art pixel takes, a whole number from 1, got ${JSON.stringify(o.pixel)}`);
   if (o.sharpen !== undefined && !num(o.sharpen, 0, 4)) throw new PxError(`post: sharpen is how far each pixel steps from its neighbours, 0 to 4, got ${JSON.stringify(o.sharpen)}`);
   const lut = o.lut === undefined ? undefined : "cube" in o.lut ? o.lut : { cube: o.lut, amount: 1 }, la = lut?.amount ?? 1;
   if (lut && !(lut.cube && Number.isInteger(lut.cube.size) && lut.cube.data instanceof Float32Array && num(la, 0, 1)))

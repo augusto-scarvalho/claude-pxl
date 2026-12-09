@@ -11,7 +11,7 @@ import { Img } from "../src/core/image.ts";
 import { pack } from "../src/core/color.ts";
 import { encodePng } from "../src/node/png.ts";
 import { type View, perspective, scaled } from "../src/core/perspective.ts";
-import { postAt } from "../src/core/post.ts";
+import { focusDepth, postAt } from "../src/core/post.ts";
 import { faceNormal, model, turnFaces, turnPoint } from "../src/core/mesh.ts";
 import { whenChanged } from "./passed.ts";
 
@@ -87,6 +87,27 @@ test("post: the depth in focus stays as drawn, in the palette; farther is blurre
   const far = p.image("a").get(5, 12);
   assert.ok(far >>> 24 > ((far >>> 16) & 255) + 40, "far away, the haze's red");
   assert.ok(!keys(p, "a").split(String.fromCharCode(10))[30].includes("?"), "near, untouched");
+});
+
+test("post: median focus ignores a tiny foreground speck crossing the exact focus pixel", () => {
+  // Direct check on focusDepth: symmetric ramp with a single transient foreground speck at [20, 30]
+  const D = new Float32Array(40 * 40);
+  for (let y = 0; y < 40; y++) for (let x = 0; x < 40; x++) D[y * 40 + x] = y > 10 ? 40 / (y - 10) : Infinity;
+  assert.equal(focusDepth(D, 40, 40, 20, 30), 2);
+  D[30 * 40 + 20] = 0.8; // transient foreground speck at exact focus pixel
+  assert.equal(focusDepth(D, 40, 40, 20, 30), 2);
+  assert.equal(focusDepth(D, 40, 40, 20, 2), Infinity); // sky center still reports Infinity
+
+  // End-to-end scene: floor at row 30 is z = 2 m; a 1x1 speck at [0, 1.1, 0.45] lands on [20, 30] at z = 1.1 m
+  // Without median focus, depth snaps to 1.1 m (|2.0 - 1.1| = 0.9 m > sharp 0.3 + soft 0.5) and blurs all of row 30
+  const p = loadSource(PAL + STAGE + FLOOR + `sprite("_speck", { pivot: "center" }, "rr\\nrr")
+scene("a", { w: 40, h: 40 }, (c) => c.mesh(V, M.faces, { f: { tex: "_check", texel: 0.25 } }, { sprites: [{ name: "_speck", at: [0, 1.1, 0.45], shadow: 0 }] }),
+  post({ blur: 3, focus: [20, 30], sharp: 0.3, soft: 0.5 }))`, "t.px.js");
+  const img = p.image("a");
+  assert.ok(img.depth![30 * 40 + 20] < 1.3, `speck actually landed on focus pixel [20, 30] (depth=${img.depth![30 * 40 + 20]})`);
+  const r = keys(p, "a").split("\n");
+  assert.ok(!r[30].slice(0, 15).includes("?"), `row 30 left stayed sharp: ${r[30]}`);
+  assert.ok(!r[30].slice(25).includes("?"), `row 30 right stayed sharp: ${r[30]}`);
 });
 
 test("post: errors; a sprite's pixel can be K x K; a scene saying check: false isn't checked", async () => {

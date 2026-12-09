@@ -12,7 +12,7 @@ import { gpuGlow } from "../core/glow.ts";
 import { Img, clearVram, gpuScale, vramResident } from "../core/image.ts";
 import { gpuLighting } from "../core/light.ts";
 import { gpuMesh } from "../core/mesh.ts";
-import { type PostOpts, gpuPost } from "../core/post.ts";
+import { type PostOpts, focusDepth, gpuPost } from "../core/post.ts";
 import { type Clock, type Compiled, type Sdf } from "../core/sdf.ts";
 import { gpuSplats } from "../core/splats.ts";
 import { type GpuMarchResult, spread } from "../core/surface.ts";
@@ -363,7 +363,7 @@ function installHooks(native: NativeAddon): void {
     let softN = 4, softF = 4;
     if (o.blur && D) {
       const [fc, fr] = o.focus ?? [w >> 1, h >> 1];
-      fd = D[Math.max(0, Math.min(h - 1, Math.floor(fr))) * w + Math.max(0, Math.min(w - 1, Math.floor(fc)))];
+      fd = focusDepth(D, w, h, fc, fr, o.pixel ?? 1);
       [softN, softF] = Array.isArray(o.soft) ? o.soft : [o.soft ?? 4, o.soft ?? 4];
     }
     let bloomMode = 0, bloomAbove = 0.75, bloomR = w / 40, bloomStrength = 0.6, bloomLevels = 0, bloomSpread = 0.4;

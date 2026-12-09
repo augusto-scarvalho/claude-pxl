@@ -11,7 +11,7 @@ import { writeOutputs } from "../src/node/output.ts";
 import { checkProject } from "../src/node/check.ts";
 import { PX, tree } from "../src/core/builders.ts";
 import { scatter } from "../src/core/scatter.ts";
-import { sdf } from "../src/core/sdf.ts";
+import { compile, sdf } from "../src/core/sdf.ts";
 import { bodyOf } from "../src/core/rig3d.ts";
 import { whenChanged } from "./passed.ts";
 
@@ -137,6 +137,29 @@ test("sdf.scatter's points(): where each stands on the field as it is, its moves
     assert.ok(Math.abs(Math.hypot(q.p[0], q.p[1], q.p[2] - 2) - 0.5) < 0.03, `on the ball at z 2: ${q.p}`);
     assert.ok(q.n[0] * q.p[0] + q.n[1] * q.p[1] + q.n[2] * (q.p[2] - 2) > 0.4, "its normal out of the ball");
   }
+});
+
+test("sdf.scatter on animated inner geometry (make3d.tree): leaves stay attached to the swaying canopy across the full loop", () => {
+  const b = tree({ leaves: 26, wind: [-0.18, 0], seed: 11, ppm: 30 });
+  const splats = scatter(b.field!, b.details.leaves);
+  assert.ok(splats.n > 100);
+  for (const ph of [0, 0.17, 0.33, 0.5, 0.67, 0.83]) {
+    const clock = { t: ph, phase: ph, frame: Math.round(ph * 24), frames: 24 };
+    const C = compile(b.field!, clock);
+    const mv = splats.move!(clock);
+    let maxDist = 0;
+    for (let i = 0; i < splats.n; i++) {
+      const p: [number, number, number] = [splats.pos[i * 3], splats.pos[i * 3 + 1], splats.pos[i * 3 + 2]];
+      const q = mv(i, p);
+      const dist = C.d(q[0], q[1], q[2]);
+      if (dist > maxDist) maxDist = dist;
+    }
+    assert.ok(maxDist < 0.04, `phase ${ph}: max leaf distance ${maxDist.toFixed(3)} m from canopy`);
+  }
+  // points() still recovers unit outward normals on animated + fluttering scatters
+  const pts = splats.points();
+  assert.equal(pts.length, splats.n);
+  assert.ok(pts.every((q) => Math.abs(Math.hypot(q.n[0], q.n[1], q.n[2]) - 1) < 1e-3));
 });
 
 test("frozen: the build writes the PNG when it isn't there, then reads it; pxl check says when the live render drifts", () => {

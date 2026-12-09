@@ -135,12 +135,15 @@ export function scatter(field: unknown, o: ScatterOpts = {}): Splats {
     throw new PxError(`sdf.scatter: count above 0, size m (or [smallest, biggest]), brush ${BRUSHES.join(", ")}, vary from 0, seed whole, flutter m, up -1..1, got ${JSON.stringify({ ...o, where: undefined })}`);
   const on = o.on === undefined ? undefined : Array.isArray(o.on) ? o.on : [o.on], L = unit(o.light ?? [-0.65, -0.35, 0.68]);
   const flow = Array.isArray(o.orient) ? unit(o.orient) : undefined;
-  const { inner, carry } = peel(field), C = compile(inner, STILL), d = C.d, sp = 1 / Math.sqrt(count), h = sp * 0.1;
+  const { inner, carry } = peel(field), C = compile(inner, STILL), d = C.d, sp = 1 / Math.sqrt(count), h = Math.min(sp * 0.1, 0.01);
   if (![...C.lo, ...C.hi].every(Number.isFinite)) throw new PxError("sdf.scatter: the field goes on without end (a plane): intersect it with something that ends");
-  const grad = (x: number, y: number, z: number): V3 => {
-    const a = d(x + h, y - h, z - h), b = d(x - h, y - h, z + h), c = d(x - h, y + h, z - h), e = d(x + h, y + h, z + h);
-    return unit([a - b - c + e, -a - b + c + e, -a + b - c + e]);
+  const gradOf = (fn: (x: number, y: number, z: number) => number, x: number, y: number, z: number): [number, number, number, number] => {
+    const a = fn(x + h, y - h, z - h), b = fn(x - h, y - h, z + h), c = fn(x - h, y + h, z - h), e = fn(x + h, y + h, z + h);
+    const gx = a - b - c + e, gy = -a - b + c + e, gz = -a + b - c + e, raw = Math.hypot(gx, gy, gz);
+    const inv = raw > 1e-12 ? 1 / raw : 0;
+    return [gx * inv, gy * inv, gz * inv, raw / (4 * h)];
   };
+  const grad = (x: number, y: number, z: number): V3 => { const [gx, gy, gz] = gradOf(d, x, y, z); return [gx, gy, gz]; };
   const lip = C.lip * 1.05, shut = (x: number, y: number, z: number) => {
     const s = slab([x, y, z], L, C.lo, C.hi);
     if (!s) return false;
@@ -154,15 +157,21 @@ export function scatter(field: unknown, o: ScatterOpts = {}): Splats {
     let x = C.lo[0] + i * sp, y = C.lo[1] + j * sp, z = C.lo[2] + k * sp;
     if (Math.abs(d(x, y, z)) > sp) continue;
     x += (rnd(i, j, k, 0) - 0.5) * sp; y += (rnd(i, j, k, 1) - 0.5) * sp; z += (rnd(i, j, k, 2) - 0.5) * sp;
-    for (let it = 0; it < 2; it++) { const v = d(x, y, z), g = grad(x, y, z); x -= g[0] * v; y -= g[1] * v; z -= g[2] * v; }
-    if (Math.abs(d(x, y, z)) > sp * 0.2) continue;
+    for (let it = 0; it < 5; it++) {
+      const v = d(x, y, z);
+      if (Math.abs(v) < 1e-4) break;
+      const [gx, gy, gz, mag] = gradOf(d, x, y, z);
+      const step = Math.max(-sp, Math.min(sp, v / Math.max(mag, 0.5)));
+      x -= gx * step; y -= gy * step; z -= gz * step;
+    }
+    if (Math.abs(d(x, y, z)) > Math.min(sp * 0.2, 0.015)) continue;
     const g = grad(x, y, z), mi = C.m(x, y, z, g[0], g[1], g[2]), mat = mi >= 0 ? C.mats[mi] : "";
     if (on && !on.includes(mat)) continue;
     if (o.up !== undefined && g[2] < o.up) continue;
     if (o.where && !o.where([x, y, z], g)) continue;
     const facing = g[0] * L[0] + g[1] * L[1] + g[2] * L[2], sun = facing > 0 && !shut(x + g[0] * sp * 0.3, y + g[1] * sp * 0.3, z + g[2] * sp * 0.3) ? 1 : 0;
     if (o.lit && !sun) continue;
-    const size = s0 + (s1 - s0) * rnd(i, j, k, 3), up = size * 0.4;
+    const size = s0 + (s1 - s0) * rnd(i, j, k, 3), up = size * 0.2;
     out.push({
       p: [x + g[0] * up, y + g[1] * up, z + g[2] * up], n: g, size, sun, mat: o.mat ?? mat,
       dir: o.orient === "up" ? [0, 0, 1] : flow ?? g, shift: Math.round((rnd(i, j, k, 4) * 2 - 1) * vary), phase: rnd(i, j, k, 5),
@@ -175,14 +184,35 @@ export function scatter(field: unknown, o: ScatterOpts = {}): Splats {
     S.pos.set(s.p, i * 3); S.normal.set(s.n, i * 3); S.scale.set([s.size / 2, s.size / 2, s.size / 12], i * 3); S.rot.set(toward(s.dir), i * 4);
     S.opacity[i] = 0.95; S.sun[i] = s.sun; S.mat[i] = mats.indexOf(s.mat); S.shift![i] = s.shift; S.phase![i] = s.phase;
   });
-  // carried by the form's moves, each fluttering out of step
+  // carried by the form's moves, re-projected onto animated inner geometry, each fluttering tangentially along the surface
   S.move = (clock) => {
     const cr = carry(clock), ph = clock.phase * 2 * Math.PI * 2;
+    const Ci = C.timed ? compile(inner, clock) : undefined;
+    const moved = Ci !== undefined && Ci.key !== C.key;
+    const di = moved ? Ci.d : d;
     return (i, p) => {
-      const q = cr(p);
-      if (!flutter) return q;
-      const a = ph + S.phase![i] * 2 * Math.PI;
-      return [q[0] + flutter * Math.sin(a), q[1] + flutter * 0.5 * Math.cos(a * 1.3), q[2] + flutter * 0.4 * Math.cos(a)];
+      let x = p[0], y = p[1], z = p[2];
+      let nx = S.normal[i * 3], ny = S.normal[i * 3 + 1], nz = S.normal[i * 3 + 2];
+      if (moved) {
+        const up = S.scale[i * 3] * 0.4;
+        let rx = S.pos[i * 3], ry = S.pos[i * 3 + 1], rz = S.pos[i * 3 + 2];
+        for (let it = 0; it < 4; it++) {
+          const v = di(rx, ry, rz) - up;
+          if (Math.abs(v) < 1e-4) break;
+          const [gx, gy, gz, mag] = gradOf(di, rx, ry, rz);
+          const step = Math.max(-sp, Math.min(sp, v / Math.max(mag, 0.5)));
+          rx -= gx * step; ry -= gy * step; rz -= gz * step;
+          nx = gx; ny = gy; nz = gz;
+        }
+        x += rx - S.pos[i * 3]; y += ry - S.pos[i * 3 + 1]; z += rz - S.pos[i * 3 + 2];
+      }
+      if (flutter) {
+        const a = ph + S.phase![i] * 2 * Math.PI;
+        const fx = flutter * Math.sin(a), fy = flutter * 0.5 * Math.cos(a * 1.3), fz = flutter * 0.4 * Math.cos(a);
+        const dn = fx * nx + fy * ny + fz * nz;
+        x += fx - dn * nx; y += fy - dn * ny; z += fz - dn * nz;
+      }
+      return cr([x, y, z]);
     };
   };
   return S;
